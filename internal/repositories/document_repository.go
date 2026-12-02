@@ -67,12 +67,16 @@ const documentBaseSelect = `
 	       dcm.is_archived, dcm.archived_at, dcm.archived_by, COALESCE(dcm.archive_reason,''),
 	       dcm.is_hidden, dcm.created_by,
 	       COALESCE(dcm.scope,'deal'), COALESCE(dcm.title,''), COALESCE(dcm.description,''), dcm.target_user_id,
-	       ` + clientDisplayNameExpr + `, d.amount
+	       ` + clientDisplayNameExpr + `, d.amount,
+	       COALESCE(TRIM(CONCAT_WS(' ', NULLIF(ou.last_name,''), NULLIF(ou.first_name,''), NULLIF(ou.middle_name,''))),'')
 	FROM documents dcm
 	LEFT JOIN deals d ON d.id = dcm.deal_id
 	LEFT JOIN clients c ON c.id = d.client_id
 	LEFT JOIN clients cli ON cli.id = dcm.client_id
 	LEFT JOIN branches br ON br.id = dcm.branch_id
+	-- Ответственный менеджер в списке документов (замечание 02.12.2026):
+	-- владелец сделки, иначе ответственный клиента, иначе автор документа.
+	LEFT JOIN users ou ON ou.id = COALESCE(NULLIF(d.owner_id,0), NULLIF(cli.owner_id,0), NULLIF(c.owner_id,0), dcm.created_by)
 `
 
 const documentBaseFrom = `
@@ -90,7 +94,7 @@ func scanDocument(scanner interface{ Scan(dest ...any) error }) (*models.Documen
 	var branchName, clientName sql.NullString
 	var targetUserID sql.NullInt64
 	var dealAmount sql.NullFloat64
-	if err := scanner.Scan(&d.ID, &dealID, &clientID, &branchID, &branchName, &d.DocType, &d.FilePath, &d.FilePathDocx, &d.FilePathPdf, &d.Status, &signedAt, &createdAt, &d.SignMethod, &d.SignIP, &d.SignUserAgent, &d.SignMetadata, &d.SignedBy, &d.IsArchived, &archivedAt, &archivedBy, &d.ArchiveReason, &d.IsHidden, &createdBy, &d.Scope, &d.Title, &d.Description, &targetUserID, &clientName, &dealAmount); err != nil {
+	if err := scanner.Scan(&d.ID, &dealID, &clientID, &branchID, &branchName, &d.DocType, &d.FilePath, &d.FilePathDocx, &d.FilePathPdf, &d.Status, &signedAt, &createdAt, &d.SignMethod, &d.SignIP, &d.SignUserAgent, &d.SignMetadata, &d.SignedBy, &d.IsArchived, &archivedAt, &archivedBy, &d.ArchiveReason, &d.IsHidden, &createdBy, &d.Scope, &d.Title, &d.Description, &targetUserID, &clientName, &dealAmount, &d.OwnerName); err != nil {
 		return nil, err
 	}
 	if clientName.Valid {

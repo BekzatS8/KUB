@@ -8,6 +8,7 @@ type Document struct {
 	ClientID     *int64     `json:"client_id,omitempty"`
 	ClientName   string     `json:"client_name,omitempty"`
 	DealAmount   *float64   `json:"deal_amount,omitempty"`
+	OwnerName    string     `json:"owner_name,omitempty"` // ответственный менеджер (сделки, иначе клиента, иначе автор)
 	BranchID     *int64     `json:"branch_id,omitempty"`
 	BranchName   string     `json:"branch_name,omitempty"`
 	DocType      string     `json:"doc_type"`
