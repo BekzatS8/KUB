@@ -485,6 +485,21 @@ func (r *userRepository) GetByIDSimple(id int) (*models.User, error) {
 // доступа на каждом запросе: заблокированный (is_active=FALSE) или
 // неподтверждённый (is_verified=FALSE) сотрудник не должен работать в системе
 // даже с ещё живым access/refresh-токеном.
+// GetAccountState — GetAccountStatus плюс текущая роль: права считаются по
+// роли из БД, а не по роли, зашитой в токен при входе.
+func (r *userRepository) GetAccountState(id int) (bool, bool, int, error) {
+	var isActive, isVerified bool
+	var roleID int
+	err := r.DB.QueryRow(`
+		SELECT COALESCE(is_active, TRUE), COALESCE(is_verified, FALSE), COALESCE(role_id, 0)
+		FROM users
+		WHERE id = $1`, id).Scan(&isActive, &isVerified, &roleID)
+	if err != nil {
+		return false, false, 0, err
+	}
+	return isActive, isVerified, roleID, nil
+}
+
 func (r *userRepository) GetAccountStatus(id int) (bool, bool, error) {
 	var isActive, isVerified bool
 	err := r.DB.QueryRow(`

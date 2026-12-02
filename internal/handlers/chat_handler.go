@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -341,7 +342,7 @@ func (h *ChatHandler) UploadAttachment(c *gin.Context) {
 		return
 	}
 
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 10<<20)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, services.MaxChatAttachmentBytes+(1<<20))
 	file, err := c.FormFile("file")
 	if err != nil {
 		badRequest(c, "File is required")
@@ -391,7 +392,12 @@ func (h *ChatHandler) DownloadAttachment(c *gin.Context) {
 	}
 	defer reader.Close()
 	c.Header("Content-Type", att.MimeType)
-	c.Header("Content-Disposition", "attachment; filename=\""+att.FileName+"\"")
+	c.Header("X-Content-Type-Options", "nosniff")
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": att.FileName})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	c.Header("Content-Disposition", disposition)
 	http.ServeContent(c.Writer, c.Request, att.FileName, att.CreatedAt, reader)
 }
 

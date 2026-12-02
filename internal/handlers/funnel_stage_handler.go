@@ -280,6 +280,13 @@ func (h *FunnelStageHandler) Board(c *gin.Context) {
 		}
 		query.BranchID = &branchID
 	}
+	// source=binotel,whatsapp — фильтр по каналу («Все / Звонки / WhatsApp /
+	// Telegram / Instagram», замечание 02.12.2026).
+	for _, s := range strings.Split(c.Query("source"), ",") {
+		if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+			query.Sources = append(query.Sources, s)
+		}
+	}
 	board, err := h.service.BoardFiltered(funnelID, userID, query)
 	if err != nil {
 		if errors.Is(err, services.ErrForbidden) {

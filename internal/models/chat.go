@@ -106,18 +106,21 @@ type UserStatus struct {
 }
 
 type ChatMessage struct {
-	ID            int                 `json:"id"`
-	ChatID        int                 `json:"chat_id"`
-	SenderID      int                 `json:"sender_id"`
-	Text          string              `json:"text"`
-	Attachments   []string            `json:"attachments"`
-	CreatedAt     time.Time           `json:"created_at"`
-	EditedAt      *time.Time          `json:"edited_at,omitempty"`
-	DeletedAt     *time.Time          `json:"deleted_at,omitempty"`
-	DeletedBy     *int                `json:"deleted_by,omitempty"`
-	IsDeleted     bool                `json:"is_deleted"`
-	DeleteReason  *string             `json:"delete_reason,omitempty"`
-	SenderProfile *ChatVisibleProfile `json:"sender_profile,omitempty"`
+	ID          int      `json:"id"`
+	ChatID      int      `json:"chat_id"`
+	SenderID    int      `json:"sender_id"`
+	Text        string   `json:"text"`
+	Attachments []string `json:"attachments"`
+	// AttachmentItems - file name and type of each attachment, so the chat
+	// can show photos, video and voice messages inline.
+	AttachmentItems []AttachmentResponse `json:"attachment_items,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	EditedAt        *time.Time           `json:"edited_at,omitempty"`
+	DeletedAt       *time.Time           `json:"deleted_at,omitempty"`
+	DeletedBy       *int                 `json:"deleted_by,omitempty"`
+	IsDeleted       bool                 `json:"is_deleted"`
+	DeleteReason    *string              `json:"delete_reason,omitempty"`
+	SenderProfile   *ChatVisibleProfile  `json:"sender_profile,omitempty"`
 }
 
 type Attachment struct {

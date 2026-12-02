@@ -1031,7 +1031,11 @@ func (s *ClientService) ListMineWithArchiveScope(_ int, limit, offset int, filte
 	if err := s.validateClientListFilter(&filter); err != nil {
 		return nil, err
 	}
-	return s.Repo.ListAllWithFilterAndArchiveScope(limit, offset, filter, archiveScope)
+	items, err := s.Repo.ListAllWithFilterAndArchiveScope(limit, offset, filter, archiveScope)
+	if err == nil {
+		fillClientOwnerNames(s.Repo, items)
+	}
+	return items, err
 }
 
 func (s *ClientService) ListMineWithArchiveScopeAndTotal(_ int, limit, offset int, filter repositories.ClientListFilter, archiveScope repositories.ArchiveScope) ([]*models.Client, int, error) {
@@ -1042,6 +1046,7 @@ func (s *ClientService) ListMineWithArchiveScopeAndTotal(_ int, limit, offset in
 	if err != nil {
 		return nil, 0, err
 	}
+	fillClientOwnerNames(s.Repo, items)
 	total, err := s.Repo.CountWithFilterAndArchiveScope(nil, "", filter, archiveScope)
 	if err != nil {
 		return nil, 0, err

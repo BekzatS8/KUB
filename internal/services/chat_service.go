@@ -125,7 +125,32 @@ func (s *ChatService) GetMessages(chatID, userID, limit, offset int) ([]*models.
 	if err := s.attachSenderProfiles(messages); err != nil {
 		return nil, err
 	}
+	s.fillAttachmentItems(messages)
 	return messages, nil
+}
+
+// fillAttachmentItems — имя и тип каждого вложения в сообщениях: чат
+// показывает фото, видео и голосовые прямо в переписке (замечание 02.12.2026).
+// Ошибка выборки не ломает ленту — вложения останутся ссылками.
+func (s *ChatService) fillAttachmentItems(messages []*models.ChatMessage) {
+	ids := make([]int, 0, len(messages))
+	for _, m := range messages {
+		if m != nil && !m.IsDeleted && len(m.Attachments) > 0 {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	attached, err := s.repo.GetAttachmentsByMessageIDs(ids)
+	if err != nil {
+		return
+	}
+	for _, m := range messages {
+		if m != nil && !m.IsDeleted {
+			m.AttachmentItems = attached[m.ID]
+		}
+	}
 }
 
 func (s *ChatService) GetMessagesWithAttachments(chatID, userID, limit, offset int) ([]*models.ChatMessage, map[int][]models.AttachmentResponse, error) {
@@ -232,6 +257,7 @@ func (s *ChatService) SendMessage(chatID, senderID int, text string, attachments
 	if err := s.attachSenderProfiles([]*models.ChatMessage{msg}); err != nil {
 		return nil, nil, err
 	}
+	s.fillAttachmentItems([]*models.ChatMessage{msg})
 
 	return msg, unreadByUser, nil
 }
@@ -243,7 +269,7 @@ func (s *ChatService) UploadAttachment(chatID, userID int, file *multipart.FileH
 	if file == nil {
 		return nil, fmt.Errorf("file is required")
 	}
-	if file.Size > 10*1024*1024 {
+	if file.Size > MaxChatAttachmentBytes {
 		return nil, fmt.Errorf("file is too large")
 	}
 
@@ -262,7 +288,8 @@ func (s *ChatService) UploadAttachment(chatID, userID int, file *multipart.FileH
 	}
 	defer src.Close()
 
-	key := fmt.Sprintf("chat/%d/%d_%s", chatID, time.Now().UnixNano(), safeName)
+	// Ключ хранилища — только латиница; имя для людей (с кириллицей) — в БД.
+	key := fmt.Sprintf("chat/%d/%d%s", chatID, time.Now().UnixNano(), ext)
 	if err := s.storage.Save(context.Background(), src, key); err != nil {
 		return nil, err
 	}
@@ -896,32 +923,68 @@ func (s *ChatService) ListFavorites(chatID, userID, limit, offset int) ([]*model
 	return s.repo.ListFavorites(chatID, userID, limit, offset)
 }
 
+// MaxChatAttachmentBytes — предел одного вложения во внутреннем чате (видео
+// с телефона, замечание 02.12.2026); nginx на проде пропускает до 50 МБ.
+const MaxChatAttachmentBytes = 49 << 20
+
+// allowedAttachmentTypes — фото, видео, голосовые и документы (замечание
+// 02.12.2026: сотрудники пересылали файлы через телефоны). HTML/SVG и
+// исполняемые файлы не принимаются.
 func allowedAttachmentTypes() map[string]string {
 	return map[string]string{
 		".pdf":  "application/pdf",
 		".png":  "image/png",
 		".jpg":  "image/jpeg",
 		".jpeg": "image/jpeg",
+		".gif":  "image/gif",
+		".webp": "image/webp",
+		".heic": "image/heic",
+		".bmp":  "image/bmp",
+		".mp4":  "video/mp4",
+		".mov":  "video/quicktime",
+		".webm": "video/webm",
+		".avi":  "video/x-msvideo",
+		".3gp":  "video/3gpp",
+		".weba": "audio/webm",
+		".ogg":  "audio/ogg",
+		".oga":  "audio/ogg",
+		".opus": "audio/ogg",
+		".mp3":  "audio/mpeg",
+		".m4a":  "audio/mp4",
+		".wav":  "audio/wav",
+		".aac":  "audio/aac",
+		".doc":  "application/msword",
 		".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		".xls":  "application/vnd.ms-excel",
 		".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		".ppt":  "application/vnd.ms-powerpoint",
+		".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		".txt":  "text/plain; charset=utf-8",
+		".csv":  "text/csv; charset=utf-8",
+		".rtf":  "application/rtf",
+		".zip":  "application/zip",
+		".rar":  "application/vnd.rar",
+		".7z":   "application/x-7z-compressed",
 	}
 }
 
-var badNameChars = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+var badNameChars = regexp.MustCompile(`[^\p{L}\p{N}._ ()-]+`)
 
+// sanitizeAttachmentName — имя файла для людей (кириллица сохраняется) и
+// расширение в нижнем регистре.
 func sanitizeAttachmentName(name string) (string, string, error) {
-	base := filepath.Base(strings.TrimSpace(name))
-	if base == "" || base == "." {
-		return "", "", fmt.Errorf("invalid filename")
-	}
-	if strings.Count(base, ".") > 1 {
+	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	if base == "" || base == "." || base == "/" {
 		return "", "", fmt.Errorf("invalid filename")
 	}
 	ext := strings.ToLower(filepath.Ext(base))
-	if ext == "" {
+	if ext == "" || ext == base {
 		return "", "", fmt.Errorf("invalid filename")
 	}
-	clean := badNameChars.ReplaceAllString(base, "_")
+	clean := strings.TrimSpace(badNameChars.ReplaceAllString(base, "_"))
+	if r := []rune(clean); len(r) > 150 {
+		clean = string(r[len(r)-150:])
+	}
 	return clean, ext, nil
 }
 

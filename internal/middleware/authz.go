@@ -113,7 +113,10 @@ func isReadOnlyChatWriteAllowed(path string) bool {
 	if !strings.HasPrefix(path, "/chats/") {
 		return false
 	}
-	return strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/read")
+	// Вложения к своим сообщениям (фото, видео, голосовые, документы) —
+	// часть переписки (замечание 02.12.2026).
+	return strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/read") ||
+		strings.HasSuffix(path, "/upload") || strings.HasSuffix(path, "/attachments")
 }
 
 // isReadOnlyDocWriteAllowed permits a read-only role (ОКК) to:

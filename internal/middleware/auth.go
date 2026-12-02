@@ -64,14 +64,30 @@ func extractBearerToken(authHeader string) string {
 // (обратная связь заказчика 17.09.2026).
 type AccountStatusChecker func(userID int) (isActive bool, isVerified bool, err error)
 
+// AccountStateChecker — как AccountStatusChecker, плюс текущая роль из БД.
+// Роль в JWT фиксируется при входе: после перевода сотрудника в другую роль
+// (визовый → руководство) старый токен ещё неделями работал со старой ролью,
+// и руководитель видел отчёты только своего отдела (замечание 02.12.2026).
+// roleID=0 — роль не задана, остаётся роль из токена.
+type AccountStateChecker func(userID int) (isActive bool, isVerified bool, roleID int, err error)
+
 func NewAuthMiddleware(jwtSecret []byte, statusChecker ...AccountStatusChecker) gin.HandlerFunc {
-	var checkStatus AccountStatusChecker
+	var checkState AccountStateChecker
 	for _, fn := range statusChecker {
 		if fn != nil {
-			checkStatus = fn
+			fn := fn
+			checkState = func(userID int) (bool, bool, int, error) {
+				a, v, err := fn(userID)
+				return a, v, 0, err
+			}
 			break
 		}
 	}
+	return NewAuthMiddlewareWithState(jwtSecret, checkState)
+}
+
+// NewAuthMiddlewareWithState — проверка учётки и актуальной роли на каждом запросе.
+func NewAuthMiddlewareWithState(jwtSecret []byte, checkState AccountStateChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodOptions {
 			c.Next()
@@ -132,8 +148,12 @@ func NewAuthMiddleware(jwtSecret []byte, statusChecker ...AccountStatusChecker) 
 
 		// Учётка могла быть заблокирована или переведена в «Не подтверждён»
 		// уже после выдачи токена — проверяем текущее состояние в БД.
-		if checkStatus != nil {
-			isActive, isVerified, err := checkStatus(claims.UserID)
+		roleID := claims.RoleID
+		if checkState != nil {
+			isActive, isVerified, dbRole, err := checkState(claims.UserID)
+			if err == nil && dbRole > 0 {
+				roleID = dbRole
+			}
 			switch {
 			case err != nil:
 				log.Printf("[auth][middleware] unauthorized: reason=account_lookup_failed user_id=%d path=%s err=%v", claims.UserID, c.Request.URL.Path, err)
@@ -151,7 +171,7 @@ func NewAuthMiddleware(jwtSecret []byte, statusChecker ...AccountStatusChecker) 
 		}
 
 		c.Set("user_id", claims.UserID)
-		c.Set("role_id", claims.RoleID)
+		c.Set("role_id", roleID)
 		c.Next()
 	}
 }

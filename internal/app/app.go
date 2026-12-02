@@ -681,7 +681,10 @@ func Run() {
 		// Проверка актуального состояния учётки на каждом запросе: блокировка
 		// и статус «Не подтверждён» должны отсекать доступ сразу, а не после
 		// истечения access-токена (обратная связь заказчика 17.09.2026).
-		middleware.NewAuthMiddleware(jwtSecret, middleware.AccountStatusChecker(userRepo.GetAccountStatus)),
+		// Роль — тоже из БД: смена роли действует сразу, без повторного входа.
+		middleware.NewAuthMiddlewareWithState(jwtSecret, userRepo.(interface {
+			GetAccountState(id int) (bool, bool, int, error)
+		}).GetAccountState),
 	)
 	// Разделы ТЗ «доработки CRM КУБ» (ноябрь 2026) — после SetupRoutes, чтобы
 	// получить authMiddleware и ReadOnlyGuard.

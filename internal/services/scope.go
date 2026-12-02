@@ -259,6 +259,25 @@ func countLeadsForScope(repo leadListRepo, scope DataScope, filter repositories.
 // resolved DataScope. Callers must set filter.ClientType before calling when
 // they need type-filtered results (e.g. individuals / companies).
 func listClientsForScope(repo clientListRepo, scope DataScope, limit, offset int, filter repositories.ClientListFilter, archiveScope repositories.ArchiveScope) ([]*models.Client, error) {
+	items, err := listClientsForScopeRaw(repo, scope, limit, offset, filter, archiveScope)
+	if err == nil {
+		fillClientOwnerNames(repo, items)
+	}
+	return items, err
+}
+
+// clientOwnerNameFiller — репозиторий, умеющий проставить ФИО ответственного.
+type clientOwnerNameFiller interface {
+	FillOwnerNames(items []*models.Client)
+}
+
+func fillClientOwnerNames(repo any, items []*models.Client) {
+	if f, ok := repo.(clientOwnerNameFiller); ok && len(items) > 0 {
+		f.FillOwnerNames(items)
+	}
+}
+
+func listClientsForScopeRaw(repo clientListRepo, scope DataScope, limit, offset int, filter repositories.ClientListFilter, archiveScope repositories.ArchiveScope) ([]*models.Client, error) {
 	switch scope.Kind {
 	case ScopeKindOwn:
 		return repo.ListByOwnerWithFilterAndArchiveScope(scope.UserID, limit, offset, filter, archiveScope)

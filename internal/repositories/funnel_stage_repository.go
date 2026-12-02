@@ -249,6 +249,18 @@ type BoardFilter struct {
 	// как это трактует LeadService.claimsOwnershipOnMove при переносе карточки.
 	UnownedRoleIDs []int
 	Query          string
+	// Sources — только карточки из этих каналов (binotel = звонки, whatsapp,
+	// telegram, instagram); сделка — по каналу её лида (замечание 02.12.2026).
+	Sources []string
+}
+
+// sourceCondition — условие по каналу; пустая строка, когда фильтра нет.
+func (f BoardFilter) sourceCondition(expr string, args *[]any) string {
+	if len(f.Sources) == 0 {
+		return ""
+	}
+	*args = append(*args, pq.Array(f.Sources))
+	return fmt.Sprintf("LOWER(COALESCE(%s, '')) = ANY($%d)", expr, len(*args))
 }
 
 // ownerCondition собирает условие по владельцу для алиаса таблицы.
@@ -348,6 +360,9 @@ func (r *FunnelStageRepository) ListBoardDeals(funnelID int, branchID, departmen
 	if cond := filter.ownerCondition("d", &args); cond != "" {
 		where = append(where, cond)
 	}
+	if cond := filter.sourceCondition("(SELECT sl.source FROM leads sl WHERE sl.id = d.lead_id)", &args); cond != "" {
+		where = append(where, cond)
+	}
 	if cond := boardSearchCondition(filter.Query, &args, []string{
 		"LOWER(COALESCE(NULLIF(c.display_name, ''), c.name, ''))",
 		"LOWER(COALESCE(c.primary_phone, c.phone, ''))",
@@ -439,6 +454,9 @@ func (r *FunnelStageRepository) ListBoardLeads(funnelID int, branchID, departmen
 	}
 	if filter.HidePrivateDepartments {
 		cond, _ := privateDepartmentWhere("l", filter.ViewerDepartmentID, &args, len(args)+1)
+		where = append(where, cond)
+	}
+	if cond := filter.sourceCondition("l.source", &args); cond != "" {
 		where = append(where, cond)
 	}
 	if cond := boardSearchCondition(filter.Query, &args, []string{

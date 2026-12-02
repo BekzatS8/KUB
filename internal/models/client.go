@@ -9,6 +9,7 @@ import (
 type Client struct {
 	ID           int    `json:"id"`
 	OwnerID      int    `json:"owner_id"`
+	OwnerName    string `json:"owner_name,omitempty"` // ФИО ответственного (только в списках)
 	BranchID     *int   `json:"branch_id,omitempty"`
 	ClientType   string `json:"client_type" db:"client_type"`
 	DisplayName  string `json:"display_name"`

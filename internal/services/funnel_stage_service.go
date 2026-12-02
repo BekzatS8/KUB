@@ -242,6 +242,8 @@ type BoardQuery struct {
 	// BranchID — только карточки этого филиала; сочетается с любым режимом.
 	BranchID *int
 	Query    string
+	// Sources — каналы лида (binotel, whatsapp, telegram, instagram).
+	Sources []string
 }
 
 // resolveBoardFilter превращает запрос клиента в фильтр репозитория с учётом
@@ -249,7 +251,7 @@ type BoardQuery struct {
 // должны видеть», но новые/ничьи лиды видны всем, пока их не возьмут в работу
 // (обратная связь заказчика 17.09.2026).
 func resolveBoardFilter(q BoardQuery, userID, roleID int) repositories.BoardFilter {
-	filter := repositories.BoardFilter{Query: q.Query, BranchID: q.BranchID}
+	filter := repositories.BoardFilter{Query: q.Query, BranchID: q.BranchID, Sources: q.Sources}
 
 	if q.OwnerID != nil {
 		owner := *q.OwnerID

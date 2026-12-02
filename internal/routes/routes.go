@@ -346,8 +346,9 @@ func SetupRoutes(
 		clients.POST("/:id/unarchive", middleware.RequirePermission("clients.update", "client"), clientHandler.Unarchive)
 		clients.GET("/:id/completeness", middleware.RequirePermission("clients.view", "client"), clientHandler.GetCompleteness)
 		// Примечание в карточке клиента (замечание визового отдела 30.11.2026).
-		clients.GET("/:id/notes", middleware.RequirePermission("clients.view", "client"), clientHandler.GetNotes)
-		clients.PUT("/:id/notes", middleware.RequirePermission("clients.update", "client"), clientHandler.SaveNotes)
+		clients.GET("/:id/notes", middleware.RequirePermission("clients.view", "client"), clientHandler.ListNotes)
+		clients.POST("/:id/notes", middleware.RequirePermission("clients.update", "client"), clientHandler.AddNote)
+		clients.PUT("/:id/notes/:noteId", middleware.RequirePermission("clients.update", "client"), clientHandler.UpdateNote)
 		if clientProfileHandler != nil {
 			clients.GET("/:id/profile", clientProfileHandler.GetProfile)
 		}

@@ -85,3 +85,38 @@ func TestAuthMiddleware_PublicPathSkipsAccountStatus(t *testing.T) {
 		t.Fatal("account status checker must not run on public paths")
 	}
 }
+
+// Замечание 02.12.2026: сотрудника перевели из визового отдела в руководство,
+// а его токен ещё нёс старую роль. Права считаются по роли из БД.
+func TestAuthMiddleware_RoleFromDatabase(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	secret := []byte("01234567890123456789012345678901")
+
+	for _, tc := range []struct {
+		name   string
+		dbRole int
+		want   int
+	}{
+		{"роль в БД сменилась — берём из БД", 40, 40},
+		{"роль в БД не задана — остаётся из токена", 0, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			r.Use(NewAuthMiddlewareWithState(secret, func(int) (bool, bool, int, error) {
+				return true, true, tc.dbRole, nil
+			}))
+			got := -1
+			r.GET("/protected", func(c *gin.Context) {
+				got = c.GetInt("role_id")
+				c.Status(http.StatusOK)
+			})
+			token := signToken(t, secret, time.Now().UTC().Add(-time.Minute), time.Now().UTC().Add(10*time.Minute))
+			req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			r.ServeHTTP(httptest.NewRecorder(), req)
+			if got != tc.want {
+				t.Fatalf("role_id = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
