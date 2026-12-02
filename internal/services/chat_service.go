@@ -24,6 +24,7 @@ type ChatService struct {
 	userRepo  repositories.UserRepository
 	filesRoot string
 	storage   storage.Storage
+	messenger *repositories.ChatMessengerRepository
 }
 
 func NewChatService(repo repositories.ChatRepository, filesRoot string, userRepo repositories.UserRepository, store storage.Storage) *ChatService {
@@ -48,6 +49,7 @@ func (s *ChatService) ListUserChats(userID int) ([]*models.Chat, error) {
 	if err := s.attachChatProfiles(chats, userID); err != nil {
 		return nil, err
 	}
+	s.applyChatListMeta(chats, userID)
 	return chats, nil
 }
 
@@ -70,6 +72,7 @@ func (s *ChatService) SearchChats(userID int, query string) ([]*models.Chat, err
 	if err := s.attachChatProfiles(chats, userID); err != nil {
 		return nil, err
 	}
+	s.applyChatListMeta(chats, userID)
 	return chats, nil
 }
 
@@ -112,7 +115,14 @@ func (s *ChatService) GetMessages(chatID, userID, limit, offset int) ([]*models.
 	if err := s.ensureMember(chatID, userID); err != nil {
 		return nil, err
 	}
-	messages, err := s.repo.ListMessages(chatID, limit, offset)
+	var messages []*models.ChatMessage
+	var err error
+	if s.messenger != nil && offset == 0 {
+		// последние сообщения (а не первые 50), без скрытых «у себя»
+		messages, err = s.messenger.ListMessagesPage(chatID, userID, limit, 0)
+	} else {
+		messages, err = s.repo.ListMessages(chatID, limit, offset)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +136,7 @@ func (s *ChatService) GetMessages(chatID, userID, limit, offset int) ([]*models.
 		return nil, err
 	}
 	s.fillAttachmentItems(messages)
+	s.enrichMessages(chatID, userID, messages)
 	return messages, nil
 }
 
@@ -208,58 +219,7 @@ func (s *ChatService) SearchMessages(chatID, userID int, query, mode string, lim
 }
 
 func (s *ChatService) SendMessage(chatID, senderID int, text string, attachments []string, attachmentIDs []string) (*models.ChatMessage, map[int]int, error) {
-	text = strings.TrimSpace(text)
-	attachments = normalizeAttachments(attachments)
-
-	if text == "" && len(attachments) == 0 && len(attachmentIDs) == 0 {
-		return nil, nil, ErrInvalidChatPayload
-	}
-
-	if err := s.ensureMember(chatID, senderID); err != nil {
-		return nil, nil, err
-	}
-	if err := s.ensureActiveUser(senderID); err != nil {
-		return nil, nil, err
-	}
-
-	msg, err := s.repo.CreateMessage(chatID, senderID, text, attachments)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(attachmentIDs) > 0 {
-		if err := s.repo.AttachToMessage(uniqueStrings(attachmentIDs), msg.ID, chatID, senderID); err != nil {
-			return nil, nil, fmt.Errorf("attach to message: %w", err)
-		}
-	}
-
-	chat, err := s.repo.GetChatByID(chatID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, ErrChatNotFound
-		}
-		return nil, nil, err
-	}
-
-	unreadByUser := make(map[int]int)
-	if err := s.repo.UpdateLastRead(chatID, senderID, msg.ID); err != nil {
-		return nil, nil, err
-	}
-	for _, member := range chat.Members {
-		if member == senderID {
-			continue
-		}
-		count, err := s.repo.CountUnread(chatID, member)
-		if err != nil {
-			return nil, nil, err
-		}
-		unreadByUser[member] = count
-	}
-	if err := s.attachSenderProfiles([]*models.ChatMessage{msg}); err != nil {
-		return nil, nil, err
-	}
-	s.fillAttachmentItems([]*models.ChatMessage{msg})
-
-	return msg, unreadByUser, nil
+	return s.SendMessageEx(chatID, senderID, SendOptions{Text: text, Attachments: attachments, AttachmentIDs: attachmentIDs})
 }
 
 func (s *ChatService) UploadAttachment(chatID, userID int, file *multipart.FileHeader) (*models.AttachmentResponse, error) {
@@ -667,6 +627,7 @@ func (s *ChatService) ListUnreadChats(userID int) ([]*models.Chat, error) {
 	if err := s.attachChatProfiles(res, userID); err != nil {
 		return nil, err
 	}
+	s.applyChatListMeta(res, userID)
 	return res, nil
 }
 
@@ -841,7 +802,13 @@ func (s *ChatService) PinMessage(chatID, messageID, userID int) (*models.PinResp
 	if err := s.ensureMember(chatID, userID); err != nil {
 		return nil, err
 	}
-	p, err := s.repo.PinMessage(chatID, messageID, userID)
+	var p *models.PinResponse
+	var err error
+	if s.isPersonalChat(chatID) {
+		p, err = s.messenger.PinMessageAnyMember(chatID, messageID, userID)
+	} else {
+		p, err = s.repo.PinMessage(chatID, messageID, userID)
+	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrChatForbidden
@@ -855,7 +822,11 @@ func (s *ChatService) UnpinMessage(chatID, messageID, userID int) error {
 	if err := s.ensureMember(chatID, userID); err != nil {
 		return err
 	}
-	if err := s.repo.UnpinMessage(chatID, messageID, userID); err != nil {
+	unpin := func() error { return s.repo.UnpinMessage(chatID, messageID, userID) }
+	if s.isPersonalChat(chatID) {
+		unpin = func() error { return s.messenger.UnpinMessageAnyMember(chatID, messageID) }
+	}
+	if err := unpin(); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrChatForbidden
 		}
@@ -903,6 +874,9 @@ func (s *ChatService) ListPins(chatID, userID, limit, offset int) ([]*models.Pin
 	}
 	if offset < 0 {
 		offset = 0
+	}
+	if s.messenger != nil {
+		return s.messenger.ListPinsWithText(chatID)
 	}
 	return s.repo.ListPins(chatID, userID, limit, offset)
 }
@@ -1063,4 +1037,13 @@ func (s *ChatService) attachSenderProfiles(messages []*models.ChatMessage) error
 		msg.SenderProfile = profiles[msg.SenderID]
 	}
 	return nil
+}
+
+// isPersonalChat — личная переписка (в ней закреплять может любой из двоих).
+func (s *ChatService) isPersonalChat(chatID int) bool {
+	if s.messenger == nil {
+		return false
+	}
+	chat, err := s.repo.GetChatByID(chatID)
+	return err == nil && !chat.IsGroup
 }

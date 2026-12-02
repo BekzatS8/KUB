@@ -46,8 +46,8 @@ func SetupRoutes(
 	docVersionHandler *handlers.DocumentVersionHandler,
 	feedHandler *handlers.FeedHandler,
 	approvalHandler *handlers.UserApprovalHandler, // может быть nil
-	feedEventHandler *handlers.FeedEventHandler,   // может быть nil
-	driveHandler *handlers.DriveHandler,           // может быть nil
+	feedEventHandler *handlers.FeedEventHandler, // может быть nil
+	driveHandler *handlers.DriveHandler, // может быть nil
 	authMiddleware gin.HandlerFunc,
 ) *gin.Engine {
 
@@ -149,6 +149,8 @@ func SetupRoutes(
 	// PROTECTED (JWT)
 	// =====================
 	r.Use(authMiddleware)
+	// «В сети» — по любому действию сотрудника в CRM (замечание 02.12.2026).
+	r.Use(middleware.PresenceTouch())
 	r.Use(middleware.ReadOnlyGuard())
 
 	if signHandler != nil {
@@ -543,7 +545,15 @@ func SetupRoutes(
 		chats.GET("/:id/messages", chatHandler.ListMessages)
 		chats.POST("/:id/messages", chatHandler.SendMessage)
 		chats.PATCH("/:id/messages/:message_id", chatHandler.EditMessage)
-		chats.DELETE("/:id/messages/:message_id", middleware.RequirePermission("chat.delete", "chat"), chatHandler.DeleteMessage)
+		// Своё сообщение удаляет любой (у себя — любое); у всех — автор или
+		// владелец/админ группы, проверка в сервисе (мессенджер, 02.12.2026).
+		chats.DELETE("/:id/messages/:message_id", chatHandler.DeleteMessage)
+		chats.POST("/:id/messages/:message_id/reactions", chatHandler.ReactMessage)
+		chats.DELETE("/:id/messages/:message_id/reactions", chatHandler.UnreactMessage)
+		chats.GET("/:id/avatar", chatHandler.GetChatAvatar)
+		chats.POST("/:id/avatar", chatHandler.UploadChatAvatar)
+		chats.DELETE("/:id/avatar", chatHandler.DeleteChatAvatar)
+		chats.PATCH("/:id", chatHandler.RenameChat)
 		chats.POST("/:id/messages/:message_id/pin", chatHandler.PinMessage)
 		chats.DELETE("/:id/messages/:message_id/pin", chatHandler.UnpinMessage)
 		chats.POST("/:id/messages/:message_id/favorite", chatHandler.FavoriteMessage)

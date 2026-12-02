@@ -79,7 +79,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) lm ON true
 LEFT JOIN LATERAL (
-    SELECT COALESCE(status.online, false) AS online, status.last_seen
+    SELECT COALESCE(status.last_seen > NOW() - INTERVAL '2 minutes', false) AS online, status.last_seen
     FROM chat_members cm2
     LEFT JOIN user_status status ON status.user_id = cm2.user_id
     WHERE cm2.chat_id = c.id AND cm2.user_id <> $1
@@ -91,6 +91,9 @@ LEFT JOIN LATERAL (
     FROM messages m
     LEFT JOIN chat_read_state crs ON crs.chat_id = m.chat_id AND crs.user_id = $1
     WHERE m.chat_id = c.id AND m.id > COALESCE(crs.last_read_message_id, 0)
+      -- свои и удалённые сообщения не «непрочитанные» (замечание 02.12.2026)
+      AND m.sender_id <> $1 AND m.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM message_hidden h WHERE h.message_id = m.id AND h.user_id = $1)
 ) unread ON true
 WHERE c.id IN (SELECT chat_id FROM chat_members WHERE user_id = $1)
   -- «Чат» — только внутренние переписки между сотрудниками. Внешние переписки
@@ -383,7 +386,7 @@ SELECT cm.user_id,
        COALESCE(rl.description, rl.name, 'unknown') AS role_name,
        COALESCE(rl.name, 'unknown') AS role_code,
        u.avatar_url AS avatar_url,
-       COALESCE(us.online, false) AS online,
+       COALESCE(us.last_seen > NOW() - INTERVAL '2 minutes', false) AS online,
        us.last_seen,
        crs.last_read_message_id,
        crs.read_at
@@ -538,7 +541,7 @@ SELECT
 	COALESCE(rl.description, rl.name, 'unknown') AS role_name,
 	u.email,
 	u.avatar_url,
-	COALESCE(us.online, false) AS online,
+	COALESCE(us.last_seen > NOW() - INTERVAL '2 minutes', false) AS online,
 	us.last_seen,
 	pc.id AS existing_personal_chat_id
 FROM users u
@@ -729,7 +732,9 @@ SET online = EXCLUDED.online, last_seen = NOW()
 }
 
 func (r *chatRepository) GetOnlineStatus(userID int) (bool, time.Time, error) {
-	const q = `SELECT online, last_seen FROM user_status WHERE user_id = $1`
+	// «В сети» — по последнему действию в CRM, а не по флагу открытого чата
+	// (флаг залипал после перезапуска и при закрытии вкладки; замечание 02.12.2026).
+	const q = `SELECT COALESCE(last_seen > NOW() - INTERVAL '2 minutes', false), last_seen FROM user_status WHERE user_id = $1`
 	var (
 		online   bool
 		lastSeen sql.NullTime
@@ -860,6 +865,8 @@ SELECT COUNT(*)
 FROM messages m
 LEFT JOIN chat_read_state crs ON crs.chat_id = m.chat_id AND crs.user_id = $2
 WHERE m.chat_id = $1 AND m.id > COALESCE(crs.last_read_message_id, 0)
+  AND m.sender_id <> $2 AND m.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM message_hidden h WHERE h.message_id = m.id AND h.user_id = $2)
 `
 	var count int
 	if err := r.DB.QueryRow(q, chatID, userID).Scan(&count); err != nil {
@@ -922,7 +929,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) cp ON true
 LEFT JOIN LATERAL (
-    SELECT COALESCE(status.online, false) AS online, status.last_seen
+    SELECT COALESCE(status.last_seen > NOW() - INTERVAL '2 minutes', false) AS online, status.last_seen
     FROM chat_members cm2
     LEFT JOIN user_status status ON status.user_id = cm2.user_id
     WHERE cm2.chat_id = c.id AND cm2.user_id <> $1
@@ -934,6 +941,9 @@ LEFT JOIN LATERAL (
     FROM messages m
     LEFT JOIN chat_read_state crs ON crs.chat_id = m.chat_id AND crs.user_id = $1
     WHERE m.chat_id = c.id AND m.id > COALESCE(crs.last_read_message_id, 0)
+      -- свои и удалённые сообщения не «непрочитанные» (замечание 02.12.2026)
+      AND m.sender_id <> $1 AND m.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM message_hidden h WHERE h.message_id = m.id AND h.user_id = $1)
 ) unread ON true
 WHERE c.id IN (SELECT chat_id FROM chat_members WHERE user_id = $1)
   AND c.external_provider IS NULL

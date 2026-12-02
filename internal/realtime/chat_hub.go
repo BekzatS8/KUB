@@ -296,3 +296,12 @@ func (h *ChatHub) setPresence(userID int, online bool) {
 	defer h.presenceMu.Unlock()
 	h.presence[userID] = presence{Online: online, LastSeen: time.Now()}
 }
+
+// NotifyChatEvent — произвольное событие всем, у кого открыт этот чат
+// (реакции, «печатает…», смена названия/аватара группы).
+func (h *ChatHub) NotifyChatEvent(chatID int, payload interface{}) {
+	if payload == nil {
+		return
+	}
+	h.notifyEvent <- chatEventNotification{chatID: chatID, payload: payload}
+}

@@ -64,7 +64,9 @@ func ReadOnlyGuard() gin.HandlerFunc {
 			default:
 				// ОКК ведёт собственные отчёты-таблицы (ТЗ 04.07.2026, п.3):
 				// создание/сохранение/удаление своих отчётов (/reports/table/my*).
-				if isReadOnlyReportWriteAllowed(c.Request.URL.Path) {
+				if isReadOnlyReportWriteAllowed(c.Request.URL.Path) ||
+					// правка/удаление своих сообщений, снять реакцию, открепить
+					reReadOnlyChatMessageAction.MatchString(c.Request.URL.Path) {
 					c.Next()
 					return
 				}
@@ -116,8 +118,12 @@ func isReadOnlyChatWriteAllowed(path string) bool {
 	// Вложения к своим сообщениям (фото, видео, голосовые, документы) —
 	// часть переписки (замечание 02.12.2026).
 	return strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/read") ||
-		strings.HasSuffix(path, "/upload") || strings.HasSuffix(path, "/attachments")
+		strings.HasSuffix(path, "/upload") || strings.HasSuffix(path, "/attachments") ||
+		// мессенджер (02.12.2026): правка/удаление своего, реакции, закреп
+		reReadOnlyChatMessageAction.MatchString(path)
 }
+
+var reReadOnlyChatMessageAction = regexp.MustCompile(`^/chats/\d+/messages/\d+(/reactions|/pin)?$`)
 
 // isReadOnlyDocWriteAllowed permits a read-only role (ОКК) to:
 //   - submit an approval request to the admin feed (POST /feed-events);

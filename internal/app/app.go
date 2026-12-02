@@ -293,6 +293,10 @@ func Run() {
 		us.SetDealReleaser(dealService)
 	}
 	chatService := services.NewChatService(chatRepo, cfg.Files.RootDir, userRepo, fileStore)
+	// Мессенджер во внутреннем чате и статус «в сети» по активности (02.12.2026).
+	chatMessengerRepo := repositories.NewChatMessengerRepository(db)
+	chatService.SetMessengerRepository(chatMessengerRepo)
+	middleware.SetPresenceToucher(func(userID int) { _ = chatMessengerRepo.TouchPresence(userID) })
 	passwordResetService := services.NewPasswordResetService(userRepo, passwordResetRepo, emailService, smsSender, authService, cfg.Frontend.Host)
 
 	pdfGen := pdf.NewDocumentGenerator(cfg.Files.RootDir, cfg.Templates.TxtDir, "assets/fonts/DejaVuSans.ttf")

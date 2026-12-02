@@ -31,6 +31,23 @@ type sendMessageRequest struct {
 	Text          string   `json:"text"`
 	Attachments   []string `json:"attachments"`
 	AttachmentIDs []string `json:"attachment_ids"`
+	// Мессенджер (02.12.2026): ответ, пересылка, отметки @.
+	ReplyToID        *int  `json:"reply_to_id"`
+	ForwardMessageID *int  `json:"forward_message_id"`
+	MentionIDs       []int `json:"mention_ids"`
+	// Type — служебные кадры веб-сокета: "typing" (печатает…) и "ping" (в сети).
+	Type string `json:"type"`
+}
+
+func (req *sendMessageRequest) options() services.SendOptions {
+	return services.SendOptions{
+		Text:             req.Text,
+		Attachments:      req.Attachments,
+		AttachmentIDs:    req.AttachmentIDs,
+		ReplyToID:        req.ReplyToID,
+		ForwardMessageID: req.ForwardMessageID,
+		MentionIDs:       req.MentionIDs,
+	}
 }
 
 type personalChatRequest struct {
@@ -245,7 +262,13 @@ func (h *ChatHandler) ListMessages(c *gin.Context) {
 		return
 	}
 
-	messages, err := h.service.GetMessages(chatID, userID, limit, offset)
+	var messages []*models.ChatMessage
+	if beforeID, _ := strconv.Atoi(c.Query("before_id")); beforeID > 0 {
+		// подгрузка более старых сообщений при прокрутке вверх
+		messages, err = h.service.GetMessagesPage(chatID, userID, limit, beforeID)
+	} else {
+		messages, err = h.service.GetMessages(chatID, userID, limit, offset)
+	}
 	if err != nil {
 		writeChatError(c, err, "Failed to load chat messages")
 		return
@@ -317,7 +340,7 @@ func (h *ChatHandler) SendMessage(c *gin.Context) {
 		return
 	}
 
-	msg, unreadByUser, err := h.service.SendMessage(chatID, userID, req.Text, req.Attachments, req.AttachmentIDs)
+	msg, unreadByUser, err := h.service.SendMessageEx(chatID, userID, req.options())
 	if err != nil {
 		writeChatError(c, err, "Failed to send message")
 		return
@@ -638,6 +661,15 @@ func (h *ChatHandler) DeleteMessage(c *gin.Context) {
 		badRequest(c, "Invalid message id")
 		return
 	}
+	// «Удалить у себя» — остальные участники сообщение видят.
+	if c.Query("for") == "me" {
+		if err := h.service.HideMessage(chatID, messageID, userID); err != nil {
+			writeChatError(c, err, "Failed to delete message")
+			return
+		}
+		c.Status(http.StatusNoContent)
+		return
+	}
 	msg, err := h.service.DeleteMessage(chatID, messageID, userID)
 	if err != nil {
 		writeChatError(c, err, "Failed to delete message")
@@ -804,7 +836,7 @@ func validateSendMessagePayload(req *sendMessageRequest) error {
 		return services.ErrInvalidChatPayload
 	}
 	req.Text = strings.TrimSpace(req.Text)
-	if req.Text == "" && len(req.Attachments) == 0 {
+	if req.Text == "" && len(req.Attachments) == 0 && len(req.AttachmentIDs) == 0 && req.ForwardMessageID == nil {
 		return services.ErrInvalidChatPayload
 	}
 	return nil
@@ -902,6 +934,15 @@ func (h *ChatHandler) Stream(c *gin.Context) {
 			break
 		}
 
+		switch incoming.Type {
+		case "ping":
+			h.service.TouchPresence(userID)
+			continue
+		case "typing":
+			h.hub.NotifyChatEvent(chatID, gin.H{"type": "typing", "chat_id": chatID, "user_id": userID})
+			continue
+		}
+
 		if !authz.CanSendChatMessage(roleID) {
 			_ = conn.WriteJSON(APIError{ErrorCode: ChatForbiddenCode, Message: "Message sending is not allowed"})
 			continue
@@ -915,7 +956,7 @@ func (h *ChatHandler) Stream(c *gin.Context) {
 			continue
 		}
 
-		msg, unreadByUser, err := h.service.SendMessage(chatID, userID, incoming.Text, incoming.Attachments, incoming.AttachmentIDs)
+		msg, unreadByUser, err := h.service.SendMessageEx(chatID, userID, incoming.options())
 		if err != nil {
 			log.Printf("[chat_stream] failed to persist message for chat %d user %d: %v", chatID, userID, err)
 			status, code, message := mapChatError(err, "Failed to send message")
