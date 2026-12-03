@@ -3,6 +3,7 @@ package repositories
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -1049,14 +1050,18 @@ LIMIT $4 OFFSET $5
 }
 
 func (r *chatRepository) SearchMessagesILIKE(chatID, userID int, query string, limit, offset int) ([]*models.ChatMessage, error) {
-	pattern := "%" + query + "%"
+	// Без учёта регистра и для кириллицы при любой локали базы (ICU), спецсимволы
+	// % и _ в запросе ищутся буквально; скрытые «у себя» сообщения не показываем.
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+	pattern := "%" + escaped + "%"
 	const q = `
 SELECT m.id, m.chat_id, m.sender_id, m.text, m.attachments, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.delete_reason
 FROM messages m
 WHERE m.chat_id = $1
   AND EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = m.chat_id AND cm.user_id = $2)
   AND m.deleted_at IS NULL
-  AND m.text ILIKE $3
+  AND NOT EXISTS (SELECT 1 FROM message_hidden mh WHERE mh.user_id = $2 AND mh.message_id = m.id)
+  AND lower(m.text COLLATE "und-x-icu") LIKE lower($3::text COLLATE "und-x-icu")
 ORDER BY m.created_at DESC, m.id DESC
 LIMIT $4 OFFSET $5
 `
