@@ -53,6 +53,7 @@ func ReadOnlyGuard() gin.HandlerFunc {
 				// ok
 			case http.MethodPost:
 				if isReadOnlyChatWriteAllowed(c.Request.URL.Path) ||
+					isReadOnlyReminderAllowed(c.Request.URL.Path) ||
 					isReadOnlyMessengerViewAllowed(c.Request.URL.Path) ||
 					isReadOnlyDocWriteAllowed(c.Request.URL.Path) ||
 					isReadOnlyReportWriteAllowed(c.Request.URL.Path) {
@@ -106,6 +107,14 @@ func isReadOnlyDriveWriteAllowed(path string) bool {
 // мессенджер — «read-only role»).
 func isReadOnlyMessengerViewAllowed(path string) bool {
 	return path == "/integrations/wazzup/iframe"
+}
+
+// isReadOnlyReminderAllowed — ОКК тоже получает всплывающие напоминания о
+// своих задачах и должен уметь их закрыть или отложить (иначе окно не
+// закрыть). Перенос (reschedule) меняет встречу — ему недоступен.
+func isReadOnlyReminderAllowed(path string) bool {
+	return strings.HasPrefix(path, "/reminders/") &&
+		(strings.HasSuffix(path, "/snooze") || strings.HasSuffix(path, "/dismiss"))
 }
 
 func isReadOnlyChatWriteAllowed(path string) bool {

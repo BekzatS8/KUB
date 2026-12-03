@@ -17,6 +17,7 @@ type clientNotesService interface {
 	ListNotes(ctx context.Context, clientID, userID, roleID int) ([]*repositories.ClientNote, error)
 	AddNote(ctx context.Context, clientID int, text string, userID, roleID int) (*repositories.ClientNote, error)
 	UpdateNote(ctx context.Context, clientID, noteID int, text string, userID, roleID int) (*repositories.ClientNote, error)
+	DeleteNote(ctx context.Context, clientID, noteID, userID, roleID int) error
 }
 
 type clientNoteRequest struct {
@@ -110,4 +111,24 @@ func (h *ClientHandler) UpdateNote(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, n)
+}
+
+// DeleteNote — DELETE /clients/:id/notes/:noteId: удалить запись целиком
+// (только администратор).
+func (h *ClientHandler) DeleteNote(c *gin.Context) {
+	svc, id, ok := h.notesService(c)
+	if !ok {
+		return
+	}
+	noteID, err := strconv.Atoi(c.Param("noteId"))
+	if err != nil || noteID <= 0 {
+		badRequest(c, "Некорректный ID примечания")
+		return
+	}
+	userID, roleID := getUserAndRole(c)
+	if err := svc.DeleteNote(c.Request.Context(), id, noteID, userID, roleID); err != nil {
+		writeClientNotesError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

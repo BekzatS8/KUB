@@ -141,6 +141,19 @@ func (r *CalendarRepository) Delete(ctx context.Context, id int64) error {
 }
 
 // UserBranch — филиал сотрудника (встреча получает филиал ответственного).
+// UserActive — есть ли работающий сотрудник с таким id.
+func (r *CalendarRepository) UserActive(ctx context.Context, userID int) (bool, error) {
+	var active bool
+	err := r.db.QueryRowContext(ctx, `SELECT is_active FROM users WHERE id = $1`, userID).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return active, nil
+}
+
 func (r *CalendarRepository) UserBranch(ctx context.Context, userID int) (*int, error) {
 	var b sql.NullInt64
 	err := r.db.QueryRowContext(ctx, `SELECT branch_id FROM users WHERE id = $1`, userID).Scan(&b)

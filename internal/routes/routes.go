@@ -351,6 +351,7 @@ func SetupRoutes(
 		clients.GET("/:id/notes", middleware.RequirePermission("clients.view", "client"), clientHandler.ListNotes)
 		clients.POST("/:id/notes", middleware.RequirePermission("clients.update", "client"), clientHandler.AddNote)
 		clients.PUT("/:id/notes/:noteId", middleware.RequirePermission("clients.update", "client"), clientHandler.UpdateNote)
+		clients.DELETE("/:id/notes/:noteId", middleware.RequirePermission("clients.update", "client"), clientHandler.DeleteNote)
 		if clientProfileHandler != nil {
 			clients.GET("/:id/profile", clientProfileHandler.GetProfile)
 		}
@@ -416,9 +417,10 @@ func SetupRoutes(
 		leads.GET("/my", middleware.RequirePermission("leads.view", "lead"), leadHandler.ListMy)
 		// Лид переписки — кнопка «Профиль» в шапке чата мессенджера (ТЗ п.4).
 		leads.GET("/by-chat", middleware.RequirePermission("leads.view", "lead"), leadHandler.FindByChat)
-		// Передать лид другому сотруднику — админ и руководство (leads.transfer_manager).
-		leads.POST("/:id/assign", middleware.RequirePermission("leads.transfer_manager", "lead"), leadHandler.Assign)
-		leads.GET("/:id/assignees", middleware.RequirePermission("leads.transfer_manager", "lead"), leadHandler.Assignees)
+		// Передать лид другому сотруднику — админ и руководство любой, сотрудник
+		// свой (замечание 03.12.2026; права проверяет сервис).
+		leads.POST("/:id/assign", middleware.RequirePermission("leads.update", "lead"), leadHandler.Assign)
+		leads.GET("/:id/assignees", middleware.RequirePermission("leads.update", "lead"), leadHandler.Assignees)
 		// «Взять себе» — любой, кто работает с лидами, пока у лида нет ответственного.
 		leads.POST("/:id/take", middleware.RequirePermission("leads.update", "lead"), leadHandler.Take)
 		// Карточка лида (ТЗ «доработки CRM КУБ», п.3): краткая информация,

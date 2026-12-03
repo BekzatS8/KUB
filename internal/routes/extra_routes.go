@@ -12,6 +12,7 @@ import (
 type ExtraHandlers struct {
 	Calendar  *handlers.CalendarHandler
 	Employees *handlers.EmployeeHandler
+	Reminders *handlers.ReminderHandler
 }
 
 // RegisterExtraRoutes регистрирует разделы, требующие входа. Вызывать СТРОГО
@@ -25,6 +26,17 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			cal.POST("/events", h.Calendar.Create)
 			cal.PUT("/events/:id", h.Calendar.Update)
 			cal.DELETE("/events/:id", h.Calendar.Delete)
+		}
+	}
+	// Всплывающие напоминания о встречах и задачах (замечание 03.12.2026) —
+	// у каждого свои, доступны всем вошедшим.
+	if h.Reminders != nil {
+		rem := r.Group("/reminders")
+		{
+			rem.GET("/due", h.Reminders.Due)
+			rem.POST("/:kind/:id/snooze", h.Reminders.Snooze)
+			rem.POST("/:kind/:id/dismiss", h.Reminders.Dismiss)
+			rem.POST("/:kind/:id/reschedule", h.Reminders.Reschedule)
 		}
 	}
 	// Сотрудники и кадровые документы (п.1–2). Доступ — админ, руководство,

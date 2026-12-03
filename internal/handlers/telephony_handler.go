@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"sync"
 	"errors"
 	"io"
 	"log"
@@ -73,30 +74,54 @@ func (h *TelephonyHandler) BinotelWebhook(c *gin.Context) {
 	})
 }
 
+// telephonySyncGap — как часто рядовые сотрудники могут дёргать Binotel:
+// кнопка «Обновить» у всех, а лимиты API Binotel общие на компанию.
+const telephonySyncGap = time.Minute
+
+var telephonySync struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
 // SyncCalls handles POST /api/v1/telephony/sync — pulls recent calls from the
-// Binotel REST API into telephony_calls. admin / management only.
-// Optional query: ?since=<unix-seconds> (default: last 72h).
+// Binotel REST API into telephony_calls. Доступно всем, кто видит телефонию
+// (замечание 03.12.2026); рядовые сотрудники — не чаще раза в минуту на всех
+// (иначе отвечаем успехом без запроса в Binotel), период — только по умолчанию.
+// Optional query (admin / management): ?since=<unix-seconds> (default: last 72h).
 func (h *TelephonyHandler) SyncCalls(c *gin.Context) {
 	roleIDVal, _ := c.Get("role_id")
 	roleIDInt, _ := roleIDVal.(int)
-	if roleIDInt != authz.RoleSystemAdmin && roleIDInt != authz.RoleManagement {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
-	}
+	elevated := roleIDInt == authz.RoleSystemAdmin || roleIDInt == authz.RoleManagement
 
 	var since time.Time
-	if v := strings.TrimSpace(c.Query("since")); v != "" {
+	if v := strings.TrimSpace(c.Query("since")); v != "" && elevated {
 		if sec, err := strconv.ParseInt(v, 10, 64); err == nil && sec > 0 {
 			since = time.Unix(sec, 0)
 		}
 	}
 
+	if !telephonySync.mu.TryLock() {
+		// Синхронизация уже идёт (запустил кто-то другой).
+		c.JSON(http.StatusOK, gin.H{"status": "success", "processed": 0, "skipped": true})
+		return
+	}
+	defer telephonySync.mu.Unlock()
+	if !elevated && time.Since(telephonySync.last) < telephonySyncGap {
+		c.JSON(http.StatusOK, gin.H{"status": "success", "processed": 0, "skipped": true})
+		return
+	}
+
 	processed, err := h.svc.SyncRecentCalls(c.Request.Context(), since)
 	if err != nil {
 		log.Printf("telephony: sync error: %v", err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		msg := "Binotel сейчас не отвечает, попробуйте позже"
+		if errors.Is(err, services.ErrTelephonyNotConfigured) {
+			msg = "Телефония Binotel не подключена"
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"error": msg, "message": msg})
 		return
 	}
+	telephonySync.last = time.Now()
 	c.JSON(http.StatusOK, gin.H{"status": "success", "processed": processed})
 }
 
@@ -251,18 +276,25 @@ func (h *TelephonyHandler) InitiateCall(c *gin.Context) {
 	}
 	phone := strings.TrimSpace(body.Phone)
 	if phone == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "phone is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Укажите номер телефона", "message": "Укажите номер телефона"})
 		return
 	}
 
 	generalCallID, err := h.svc.InitiateCall(c.Request.Context(), userIDInt, roleIDInt, phone, body.ManagerID)
 	if err != nil {
 		log.Printf("telephony: initiate_call error: %v", err)
-		if errors.Is(err, services.ErrForbidden) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-			return
+		status, msg := http.StatusBadGateway, "Binotel не принял звонок, попробуйте ещё раз"
+		switch {
+		case errors.Is(err, services.ErrForbidden):
+			status, msg = http.StatusForbidden, "Звонить от имени другого сотрудника могут только администратор и руководство"
+		case errors.Is(err, services.ErrTelephonyNoExtension):
+			status, msg = http.StatusBadRequest, "У вас не указан внутренний номер Binotel — попросите администратора добавить его в вашем профиле"
+		case errors.Is(err, services.ErrTelephonyBadPhone):
+			status, msg = http.StatusBadRequest, "Неверный номер телефона"
+		case errors.Is(err, services.ErrTelephonyNotConfigured):
+			msg = "Телефония Binotel не подключена"
 		}
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		c.JSON(status, gin.H{"error": msg, "message": msg})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"general_call_id": generalCallID})

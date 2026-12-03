@@ -12,7 +12,7 @@ import (
 // Ответственный за лид: «Взять себе» и список, кому можно передать лид.
 type leadOwnerService interface {
 	TakeLead(id, userID, roleID int) error
-	Assignees(id, roleID int) ([]services.LeadAssignee, error)
+	Assignees(id, userID, roleID int) ([]services.LeadAssignee, error)
 }
 
 // writeLeadOwnerError — общие ответы для назначения/«Взять себе».
@@ -57,7 +57,8 @@ func (h *LeadHandler) Take(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-// GET /leads/:id/assignees — кому можно передать лид (админ и руководство).
+// GET /leads/:id/assignees — кому можно передать лид (админ и руководство —
+// любой лид, сотрудник — свой).
 func (h *LeadHandler) Assignees(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -69,8 +70,8 @@ func (h *LeadHandler) Assignees(c *gin.Context) {
 		internalError(c, "lead assignees are not supported")
 		return
 	}
-	_, roleID := getUserAndRole(c)
-	items, err := svc.Assignees(id, roleID)
+	userID, roleID := getUserAndRole(c)
+	items, err := svc.Assignees(id, userID, roleID)
 	if err != nil {
 		writeLeadOwnerError(c, err, "Failed to list assignees")
 		return

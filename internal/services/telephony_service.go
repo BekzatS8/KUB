@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -70,9 +71,16 @@ func (s *TelephonyService) WebhookSecret() string { return s.secret }
 // it to externalPhone (client/lead number). The manager's extension is read from
 // users.phone in CRM — make sure managers have their Binotel extension set there.
 // managerID overrides the caller's own user; only admin/management may use it.
+// Ошибки телефонии, которые показываем сотруднику словами.
+var (
+	ErrTelephonyNotConfigured = errors.New("telephony: binotel not configured")
+	ErrTelephonyNoExtension   = errors.New("telephony: no internal extension")
+	ErrTelephonyBadPhone      = errors.New("telephony: invalid phone")
+)
+
 func (s *TelephonyService) InitiateCall(ctx context.Context, callerUserID, callerRoleID int, externalPhone string, managerID *int) (string, error) {
 	if s.binotelClient == nil || !s.binotelClient.IsConfigured() {
-		return "", fmt.Errorf("telephony: binotel client not configured (set BINOTEL_API_KEY + BINOTEL_API_SECRET)")
+		return "", fmt.Errorf("%w (set BINOTEL_API_KEY + BINOTEL_API_SECRET)", ErrTelephonyNotConfigured)
 	}
 
 	// Resolve which manager's extension to dial from.
@@ -104,12 +112,12 @@ func (s *TelephonyService) InitiateCall(ctx context.Context, callerUserID, calle
 		internalNumber = strings.TrimSpace(user.Phone)
 	}
 	if internalNumber == "" {
-		return "", fmt.Errorf("telephony: manager id=%d has no internal Binotel extension (users.internal_phone) configured in CRM", resolvedManagerID)
+		return "", fmt.Errorf("%w: manager id=%d has no users.internal_phone", ErrTelephonyNoExtension, resolvedManagerID)
 	}
 
 	normalizedPhone := repositories.NormalizePhoneForTelephony(externalPhone)
 	if normalizedPhone == "" {
-		return "", fmt.Errorf("telephony: invalid external phone %q", externalPhone)
+		return "", fmt.Errorf("%w %q", ErrTelephonyBadPhone, externalPhone)
 	}
 
 	result, err := s.binotelClient.MakeCall(ctx, internalNumber, normalizedPhone)
@@ -464,7 +472,7 @@ func (s *TelephonyService) ensureLeadAccess(userID, roleID int, leadID int64) er
 // repeatedly. Returns the number of calls processed.
 func (s *TelephonyService) SyncRecentCalls(ctx context.Context, since time.Time) (int, error) {
 	if s.binotelClient == nil || !s.binotelClient.IsConfigured() {
-		return 0, fmt.Errorf("telephony: binotel client not configured (set BINOTEL_API_KEY + BINOTEL_API_SECRET)")
+		return 0, fmt.Errorf("%w (set BINOTEL_API_KEY + BINOTEL_API_SECRET)", ErrTelephonyNotConfigured)
 	}
 	if since.IsZero() {
 		since = time.Now().Add(-72 * time.Hour)

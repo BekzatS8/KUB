@@ -186,17 +186,31 @@ func (s *LeadService) checkAssignee(lead *models.Leads, assigneeID int) (*models
 	return assignee, nil
 }
 
-// AssignOwner передаёт лид сотруднику (админ и руководство).
-func (s *LeadService) AssignOwner(id, assigneeID, userID, roleID int) error {
-	if roleID != authz.RoleManagement && roleID != authz.RoleSystemAdmin {
-		return ErrForbidden
+// canTransferLead — кто может передать лид другому сотруднику: админ и
+// руководство — любой; продавец (и другие, кто работает с лидами) — свой лид
+// (замечание 03.12.2026).
+func canTransferLead(lead *models.Leads, userID, roleID int) bool {
+	if roleID == authz.RoleManagement || roleID == authz.RoleSystemAdmin {
+		return true
 	}
+	if authz.IsReadOnly(roleID) || !authz.CanWorkWithLeads(roleID) {
+		return false
+	}
+	return lead.OwnerID == userID && !leadReadOnlyFor(lead, roleID)
+}
+
+// AssignOwner передаёт лид сотруднику (админ и руководство — любой лид,
+// сотрудник — свой).
+func (s *LeadService) AssignOwner(id, assigneeID, userID, roleID int) error {
 	lead, err := s.Repo.GetByID(id)
 	if err != nil {
 		return err
 	}
 	if lead == nil {
 		return ErrLeadNotFound
+	}
+	if !canTransferLead(lead, userID, roleID) {
+		return ErrForbidden
 	}
 	assignee, err := s.checkAssignee(lead, assigneeID)
 	if err != nil {
@@ -275,16 +289,16 @@ func (s *LeadService) TakeLead(id, userID, roleID int) error {
 // работают с лидами, из любого филиала. OtherBranch — лид переедет в филиал
 // сотрудника; OtherDepartment — воронка лида чужого отдела, на доске он её
 // не увидит (лид можно перенести в его воронку в карточке).
-func (s *LeadService) Assignees(id, roleID int) ([]LeadAssignee, error) {
-	if roleID != authz.RoleManagement && roleID != authz.RoleSystemAdmin {
-		return nil, ErrForbidden
-	}
+func (s *LeadService) Assignees(id, userID, roleID int) ([]LeadAssignee, error) {
 	lead, err := s.Repo.GetByID(id)
 	if err != nil {
 		return nil, err
 	}
 	if lead == nil {
 		return nil, ErrLeadNotFound
+	}
+	if !canTransferLead(lead, userID, roleID) {
+		return nil, ErrForbidden
 	}
 	users, err := s.Repo.AssignableUsers([]int{authz.RoleSales, authz.RoleVisa, authz.RolePartner, authz.RoleManagement, authz.RoleSystemAdmin})
 	if err != nil {

@@ -692,8 +692,10 @@ func Run() {
 	)
 	// Разделы ТЗ «доработки CRM КУБ» (ноябрь 2026) — после SetupRoutes, чтобы
 	// получить authMiddleware и ReadOnlyGuard.
+	calendarRepo := repositories.NewCalendarRepository(db)
 	routes.RegisterExtraRoutes(router, routes.ExtraHandlers{
-		Calendar: handlers.NewCalendarHandler(services.NewCalendarService(repositories.NewCalendarRepository(db), leadService)),
+		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
+		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
 		Employees: handlers.NewEmployeeHandler(services.NewEmployeeService(
 			repositories.NewEmployeeRepository(db), fileStore, cfg.Files.RootDir, signConfirmService,
 			cfg.LibreOffice.Enable, cfg.LibreOffice.Binary)),

@@ -38,6 +38,12 @@ func canEditClientNote(n *repositories.ClientNote, userID, roleID int) bool {
 	return n.AuthorID == userID || authz.CanManageSystem(roleID) || roleID == authz.RoleManagement
 }
 
+// canDeleteClientNote — удалить запись целиком может только администратор
+// (замечание 03.12.2026); остальные правят, и прежний текст остаётся в истории.
+func canDeleteClientNote(roleID int) bool {
+	return authz.CanManageSystem(roleID)
+}
+
 func normalizeClientNote(text string) (string, error) {
 	text = strings.TrimRight(text, " \t\r\n")
 	if strings.TrimSpace(text) == "" {
@@ -60,6 +66,7 @@ func (s *ClientService) ListNotes(ctx context.Context, clientID, userID, roleID 
 	}
 	for _, n := range items {
 		n.CanEdit = canEditClientNote(n, userID, roleID)
+		n.CanDelete = canDeleteClientNote(roleID)
 	}
 	return items, nil
 }
@@ -112,6 +119,24 @@ func (s *ClientService) UpdateNote(ctx context.Context, clientID, noteID int, te
 	return s.noteFor(ctx, clientID, noteID, userID, roleID)
 }
 
+// DeleteNote — удалить запись целиком (только администратор).
+func (s *ClientService) DeleteNote(ctx context.Context, clientID, noteID, userID, roleID int) error {
+	if !canDeleteClientNote(roleID) {
+		return ErrForbidden
+	}
+	if err := s.checkClientVisible(clientID, userID, roleID); err != nil {
+		return err
+	}
+	ok, err := s.Repo.DeleteNote(ctx, clientID, noteID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrClientNoteNotFound
+	}
+	return nil
+}
+
 func (s *ClientService) noteFor(ctx context.Context, clientID, noteID, userID, roleID int) (*repositories.ClientNote, error) {
 	n, err := s.Repo.GetNote(ctx, clientID, noteID)
 	if err != nil {
@@ -121,5 +146,6 @@ func (s *ClientService) noteFor(ctx context.Context, clientID, noteID, userID, r
 		return nil, ErrClientNoteNotFound
 	}
 	n.CanEdit = canEditClientNote(n, userID, roleID)
+	n.CanDelete = canDeleteClientNote(roleID)
 	return n, nil
 }

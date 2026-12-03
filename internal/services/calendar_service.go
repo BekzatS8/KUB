@@ -81,10 +81,19 @@ func (s *CalendarService) normalize(ctx context.Context, e *models.CalendarEvent
 	if e.EndsAt != nil && e.EndsAt.Before(e.StartsAt) {
 		return &CalendarValidationError{Msg: "Окончание раньше начала"}
 	}
-	// Ответственного выбирают руководство и админ; остальные ставят встречу себе.
-	if e.OwnerID == nil || *e.OwnerID <= 0 || !authz.IsFullAccess(roleID) {
+	// Ответственного может выбрать любой сотрудник (замечание 03.12.2026:
+	// передать встречу коллеге); не указан — встреча своя.
+	if e.OwnerID == nil || *e.OwnerID <= 0 {
 		uid := userID
 		e.OwnerID = &uid
+	} else if *e.OwnerID != userID {
+		ok, err := s.repo.UserActive(ctx, *e.OwnerID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &CalendarValidationError{Msg: "Ответственный не найден или заблокирован"}
+		}
 	}
 	sameLead := e.LeadID != nil && keepLeadID != nil && *e.LeadID == *keepLeadID
 	if e.LeadID != nil && *e.LeadID > 0 && s.leads != nil && !sameLead {
@@ -137,12 +146,12 @@ func (s *CalendarService) Update(ctx context.Context, e *models.CalendarEvent, u
 	if !canEditCalendarEvent(current, userID, roleID) {
 		return nil, ErrForbidden
 	}
+	// Ответственный не прислан — остаётся прежний (правка не перехватывает встречу).
+	if e.OwnerID == nil || *e.OwnerID <= 0 {
+		e.OwnerID = current.OwnerID
+	}
 	if err := s.normalize(ctx, e, userID, roleID, current.LeadID); err != nil {
 		return nil, err
-	}
-	// Рядовой сотрудник не перехватывает чужую встречу правкой.
-	if !authz.IsFullAccess(roleID) {
-		e.OwnerID = current.OwnerID
 	}
 	if err := s.repo.Update(ctx, e); err != nil {
 		return nil, err
