@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS mail_messages;
+DROP TABLE IF EXISTS mail_folders;
+DROP TABLE IF EXISTS mail_accounts;

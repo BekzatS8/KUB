@@ -13,6 +13,7 @@ type ExtraHandlers struct {
 	Calendar  *handlers.CalendarHandler
 	Employees *handlers.EmployeeHandler
 	Reminders *handlers.ReminderHandler
+	Mail      *handlers.MailHandler
 }
 
 // RegisterExtraRoutes регистрирует разделы, требующие входа. Вызывать СТРОГО
@@ -37,6 +38,27 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			rem.POST("/:kind/:id/snooze", h.Reminders.Snooze)
 			rem.POST("/:kind/:id/dismiss", h.Reminders.Dismiss)
 			rem.POST("/:kind/:id/reschedule", h.Reminders.Reschedule)
+		}
+	}
+	// Модуль «Почта» (04.12.2026): у каждого свой ящик, доступно всем вошедшим.
+	if h.Mail != nil {
+		m := r.Group("/mail")
+		{
+			m.GET("/presets", h.Mail.Presets)
+			m.GET("/account", h.Mail.GetAccount)
+			m.PUT("/account", h.Mail.SaveAccount)
+			m.PATCH("/account", h.Mail.UpdateSignature)
+			m.DELETE("/account", h.Mail.DeleteAccount)
+			m.GET("/folders", h.Mail.Folders)
+			m.POST("/sync", h.Mail.Sync)
+			m.GET("/unread-count", h.Mail.UnreadCount)
+			m.GET("/messages", h.Mail.Messages)
+			m.GET("/messages/:id", h.Mail.Message)
+			m.PATCH("/messages/:id", h.Mail.UpdateFlags)
+			m.DELETE("/messages/:id", h.Mail.Delete)
+			m.POST("/messages/:id/move", h.Mail.Move)
+			m.GET("/messages/:id/attachments/:idx", h.Mail.Attachment)
+			m.POST("/send", h.Mail.Send)
 		}
 	}
 	// Сотрудники и кадровые документы (п.1–2). Доступ — админ, руководство, офис-менеджер,

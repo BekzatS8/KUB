@@ -44,7 +44,7 @@ func ReadOnlyGuard() gin.HandlerFunc {
 		roleV, _ := c.Get("role_id")
 		roleID, _ := roleV.(int)
 		if authz.IsReadOnly(roleID) {
-			if isReadOnlyDriveWriteAllowed(c.Request.URL.Path) {
+			if isReadOnlyDriveWriteAllowed(c.Request.URL.Path) || isMailPath(c.Request.URL.Path) {
 				c.Next()
 				return
 			}
@@ -98,6 +98,12 @@ func isReadOnlyReportWriteAllowed(path string) bool {
 // (/drive/send) — не работа с папкой, для ОКК по-прежнему закрыта.
 func isReadOnlyDriveWriteAllowed(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/drive/") && path != "/api/v1/drive/send"
+}
+
+// isMailPath — модуль «Почта» (04.12.2026): свой ящик ведёт каждый, в том
+// числе роли только для просмотра CRM — письма не данные CRM.
+func isMailPath(path string) bool {
+	return strings.HasPrefix(path, "/mail/")
 }
 
 // isReadOnlyMessengerViewAllowed — окно мессенджера Wazzup открывается POST-

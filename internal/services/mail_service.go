@@ -1,0 +1,885 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"log"
+	"net/mail"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"turcompany/internal/mailclient"
+	"turcompany/internal/repositories"
+)
+
+// Модуль «Почта» (04.12.2026): у каждого сотрудника свой ящик, как в
+// Thunderbird. Письма живут на почтовом сервере; CRM держит кэш заголовков
+// и открытых писем, чтобы список открывался сразу.
+
+// MailError — ошибка, понятная сотруднику (текст показывается как есть).
+type MailError struct{ Msg string }
+
+func (e *MailError) Error() string { return e.Msg }
+
+func mailErr(format string, a ...any) error { return &MailError{Msg: fmt.Sprintf(format, a...)} }
+
+// MailPreset — готовые настройки почтового сервиса.
+type MailPreset struct {
+	ID     string            `json:"id"`
+	Title  string            `json:"title"`
+	Domain string            `json:"domain"`
+	IMAP   mailclient.Server `json:"imap"`
+	SMTP   mailclient.Server `json:"smtp"`
+}
+
+// Корпоративная почта kubvisa.com — на hoster.kz (mail.kubvisa.com).
+var mailPresets = []MailPreset{
+	{ID: "kubvisa", Title: "Корпоративная почта kubvisa.com", Domain: "kubvisa.com",
+		IMAP: mailclient.Server{Host: "mail.kubvisa.com", Port: 993, Security: mailclient.SecuritySSL},
+		SMTP: mailclient.Server{Host: "mail.kubvisa.com", Port: 465, Security: mailclient.SecuritySSL}},
+	{ID: "gmail", Title: "Gmail (пароль приложения)", Domain: "gmail.com",
+		IMAP: mailclient.Server{Host: "imap.gmail.com", Port: 993, Security: mailclient.SecuritySSL},
+		SMTP: mailclient.Server{Host: "smtp.gmail.com", Port: 465, Security: mailclient.SecuritySSL}},
+	{ID: "yandex", Title: "Яндекс Почта (пароль приложения)", Domain: "yandex.kz",
+		IMAP: mailclient.Server{Host: "imap.yandex.com", Port: 993, Security: mailclient.SecuritySSL},
+		SMTP: mailclient.Server{Host: "smtp.yandex.com", Port: 465, Security: mailclient.SecuritySSL}},
+	{ID: "mailru", Title: "Mail.ru (пароль для внешних приложений)", Domain: "mail.ru",
+		IMAP: mailclient.Server{Host: "imap.mail.ru", Port: 993, Security: mailclient.SecuritySSL},
+		SMTP: mailclient.Server{Host: "smtp.mail.ru", Port: 465, Security: mailclient.SecuritySSL}},
+}
+
+const (
+	mailInitialFetch = 300 // при первом открытии папки — последние N писем
+	mailPageMax      = 100
+	mailMaxAttach    = 25 << 20 // суммарно вложений в одном письме
+)
+
+// MailAccountView — ящик для интерфейса (без пароля).
+type MailAccountView struct {
+	Email       string            `json:"email"`
+	DisplayName string            `json:"display_name"`
+	Username    string            `json:"username"`
+	IMAP        mailclient.Server `json:"imap"`
+	SMTP        mailclient.Server `json:"smtp"`
+	Signature   string            `json:"signature"`
+	Status      string            `json:"status"`
+	LastError   string            `json:"last_error"`
+	LastSyncAt  *time.Time        `json:"last_sync_at"`
+}
+
+// MailAccountInput — данные формы подключения.
+type MailAccountInput struct {
+	Email       string            `json:"email"`
+	DisplayName string            `json:"display_name"`
+	Username    string            `json:"username"`
+	Password    string            `json:"password"` // пусто — оставить прежний
+	IMAP        mailclient.Server `json:"imap"`
+	SMTP        mailclient.Server `json:"smtp"`
+	Signature   string            `json:"signature"`
+}
+
+// MailSendInput — письмо из формы «Написать».
+type MailSendInput struct {
+	To, Cc, Bcc string
+	Subject     string
+	Text        string
+	ReplyToID   int64 // ответ на письмо
+	ForwardOfID int64 // пересылка письма (с его вложениями)
+	Attachments []mailclient.OutAttachment
+}
+
+type mailStore interface {
+	AccountByUser(ctx context.Context, userID int) (*repositories.MailAccount, error)
+	ListAccounts(ctx context.Context) ([]*repositories.MailAccount, error)
+	SaveAccount(ctx context.Context, a *repositories.MailAccount) (*repositories.MailAccount, error)
+	UpdateSignature(ctx context.Context, userID int, signature, displayName string) error
+	DeleteAccount(ctx context.Context, userID int) error
+	SetAccountStatus(ctx context.Context, id int, status, lastErr string, synced bool) error
+	ListFolders(ctx context.Context, accountID int) ([]*repositories.MailFolder, error)
+	Folder(ctx context.Context, accountID, folderID int) (*repositories.MailFolder, error)
+	FolderByRole(ctx context.Context, accountID int, role string) (*repositories.MailFolder, error)
+	ReplaceFolders(ctx context.Context, accountID int, folders []mailclient.Folder) error
+	SaveFolderState(ctx context.Context, f *repositories.MailFolder) error
+	ResetFolder(ctx context.Context, folderID int) error
+	InboxUnread(ctx context.Context, userID int) (int, error)
+	UpsertHeaders(ctx context.Context, accountID, folderID int, hs []mailclient.Header) error
+	KnownUIDs(ctx context.Context, folderID int) ([]uint32, error)
+	ApplyFlags(ctx context.Context, folderID int, flags map[uint32]mailclient.Flags, gone []uint32) error
+	ListMessages(ctx context.Context, folderID int, q string, limit, offset int) ([]*repositories.MailMessage, int, error)
+	Message(ctx context.Context, accountID int, id int64) (*repositories.MailMessage, error)
+	SaveBody(ctx context.Context, id int64, b *mailclient.Body, snippet string) error
+	SetMessageFlags(ctx context.Context, id int64, seen, flagged, answered bool) error
+	AdjustUnread(ctx context.Context, folderID, delta int) error
+	DeleteMessage(ctx context.Context, m *repositories.MailMessage) error
+}
+
+type MailService struct {
+	repo  mailStore
+	box   *mailclient.Box
+	locks sync.Map // account id → *sync.Mutex: одно соединение с ящиком за раз
+}
+
+func NewMailService(repo mailStore, box *mailclient.Box) *MailService {
+	return &MailService{repo: repo, box: box}
+}
+
+func (s *MailService) lock(accountID int) func() {
+	v, _ := s.locks.LoadOrStore(accountID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (s *MailService) Presets() []MailPreset { return mailPresets }
+
+func viewOf(a *repositories.MailAccount) *MailAccountView {
+	return &MailAccountView{Email: a.Email, DisplayName: a.DisplayName, Username: a.Username, IMAP: a.IMAP, SMTP: a.SMTP,
+		Signature: a.Signature, Status: a.Status, LastError: a.LastError, LastSyncAt: a.LastSyncAt}
+}
+
+// Account — ящик сотрудника; nil — не подключён.
+func (s *MailService) Account(ctx context.Context, userID int) (*MailAccountView, error) {
+	a, err := s.repo.AccountByUser(ctx, userID)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return viewOf(a), nil
+}
+
+func (s *MailService) account(ctx context.Context, userID int) (*repositories.MailAccount, error) {
+	a, err := s.repo.AccountByUser(ctx, userID)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, ErrNotFound
+	}
+	return a, err
+}
+
+func (s *MailService) clientAccount(a *repositories.MailAccount) (mailclient.Account, error) {
+	pass, err := s.box.Open(a.PasswordEnc)
+	if err != nil {
+		return mailclient.Account{}, mailErr("Не удалось прочитать сохранённый пароль от почты — подключите ящик заново")
+	}
+	return mailclient.Account{Email: a.Email, DisplayName: a.DisplayName, Username: a.Username, Password: pass, IMAP: a.IMAP, SMTP: a.SMTP}, nil
+}
+
+func normServer(sv mailclient.Server, defPort int) (mailclient.Server, error) {
+	sv.Host = strings.ToLower(strings.TrimSpace(sv.Host))
+	sv.Security = strings.ToLower(strings.TrimSpace(sv.Security))
+	if sv.Security == "" {
+		sv.Security = mailclient.SecuritySSL
+	}
+	if sv.Security != mailclient.SecuritySSL && sv.Security != mailclient.SecuritySTARTTLS && sv.Security != mailclient.SecurityNone {
+		return sv, mailErr("Неизвестный тип защиты соединения")
+	}
+	if sv.Host == "" || strings.ContainsAny(sv.Host, " /\\") {
+		return sv, mailErr("Укажите адрес почтового сервера")
+	}
+	// Без шифрования пароль шёл бы по сети открытым — только тестовый сервер на этом же компьютере.
+	if sv.Security == mailclient.SecurityNone && sv.Host != "127.0.0.1" && sv.Host != "localhost" {
+		return sv, mailErr("Соединение без шифрования не поддерживается — выберите SSL или STARTTLS")
+	}
+	if sv.Port == 0 {
+		sv.Port = defPort
+	}
+	if sv.Port < 1 || sv.Port > 65535 {
+		return sv, mailErr("Неверный порт почтового сервера")
+	}
+	return sv, nil
+}
+
+// describeConnErr — понятный текст по ошибке связи с ящиком.
+func describeConnErr(err error, what string) string {
+	switch {
+	case errors.Is(err, mailclient.ErrAuth):
+		return "Почтовый сервер не принял логин или пароль (" + what + ")"
+	case errors.Is(err, mailclient.ErrConnect):
+		return "Не удалось связаться с почтовым сервером (" + what + "): проверьте адрес и порт"
+	default:
+		return "Ошибка почтового сервера (" + what + "): " + err.Error()
+	}
+}
+
+// SaveAccount проверяет вход (чтение и отправка) и сохраняет ящик.
+func (s *MailService) SaveAccount(ctx context.Context, userID int, in MailAccountInput) (*MailAccountView, error) {
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, "@") {
+		return nil, mailErr("Укажите адрес почты")
+	}
+	imapSrv, err := normServer(in.IMAP, 993)
+	if err != nil {
+		return nil, err
+	}
+	smtpSrv, err := normServer(in.SMTP, 465)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := s.repo.AccountByUser(ctx, userID)
+	if err != nil && !errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, err
+	}
+	pass := in.Password
+	if pass == "" {
+		if existing == nil {
+			return nil, mailErr("Укажите пароль от почты")
+		}
+		if pass, err = s.box.Open(existing.PasswordEnc); err != nil {
+			return nil, mailErr("Введите пароль от почты заново")
+		}
+	}
+	acc := mailclient.Account{Email: email, DisplayName: strings.TrimSpace(in.DisplayName), Username: strings.TrimSpace(in.Username),
+		Password: pass, IMAP: imapSrv, SMTP: smtpSrv}
+
+	sess, err := mailclient.Open(acc)
+	if err != nil {
+		return nil, mailErr("%s", describeConnErr(err, "чтение почты, IMAP"))
+	}
+	folders, err := sess.Folders()
+	sess.Close()
+	if err != nil {
+		return nil, mailErr("%s", describeConnErr(err, "чтение почты, IMAP"))
+	}
+	if err := mailclient.CheckSMTP(acc); err != nil {
+		return nil, mailErr("%s", describeConnErr(err, "отправка почты, SMTP"))
+	}
+	sealed, err := s.box.Seal(pass)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := s.repo.SaveAccount(ctx, &repositories.MailAccount{UserID: userID, Email: email, DisplayName: acc.DisplayName,
+		Username: acc.Username, PasswordEnc: sealed, IMAP: imapSrv, SMTP: smtpSrv, Signature: strings.TrimSpace(in.Signature)})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.ReplaceFolders(ctx, saved.ID, folders); err != nil {
+		return nil, err
+	}
+	// Входящие — сразу, чтобы список открылся с письмами.
+	if inbox, err := s.repo.FolderByRole(ctx, saved.ID, mailclient.RoleInbox); err == nil {
+		_ = s.syncFolders(ctx, saved, false, []*repositories.MailFolder{inbox})
+	}
+	if fresh, err := s.repo.AccountByUser(ctx, userID); err == nil {
+		saved = fresh
+	}
+	return viewOf(saved), nil
+}
+
+// UpdateSignature — подпись и имя отправителя (без повторной проверки ящика).
+func (s *MailService) UpdateSignature(ctx context.Context, userID int, signature, displayName string) error {
+	err := s.repo.UpdateSignature(ctx, userID, strings.TrimSpace(signature), strings.TrimSpace(displayName))
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// DeleteAccount отключает ящик: в CRM удаляется пароль и кэш писем, на
+// почтовом сервере ничего не трогается.
+func (s *MailService) DeleteAccount(ctx context.Context, userID int) error {
+	return s.repo.DeleteAccount(ctx, userID)
+}
+
+// Folders — папки ящика (порядок: Входящие, Отправленные, Черновики, остальные, Спам, Корзина).
+func (s *MailService) Folders(ctx context.Context, userID int) ([]*repositories.MailFolder, error) {
+	a, err := s.account(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	fs, err := s.repo.ListFolders(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	order := map[string]int{mailclient.RoleInbox: 0, mailclient.RoleSent: 1, mailclient.RoleDrafts: 2, "": 3, mailclient.RoleArchive: 4, mailclient.RoleJunk: 5, mailclient.RoleTrash: 6}
+	sort.SliceStable(fs, func(i, j int) bool {
+		if order[fs[i].Role] != order[fs[j].Role] {
+			return order[fs[i].Role] < order[fs[j].Role]
+		}
+		return strings.ToLower(fs[i].Path) < strings.ToLower(fs[j].Path)
+	})
+	if fs == nil {
+		fs = []*repositories.MailFolder{}
+	}
+	return fs, nil
+}
+
+// Sync — проверить почту: список папок и указанную папку (0 — Входящие).
+func (s *MailService) Sync(ctx context.Context, userID, folderID int) error {
+	a, err := s.account(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var target *repositories.MailFolder
+	if folderID > 0 {
+		target, err = s.repo.Folder(ctx, a.ID, folderID)
+	} else {
+		target, err = s.repo.FolderByRole(ctx, a.ID, mailclient.RoleInbox)
+	}
+	if err != nil && !errors.Is(err, repositories.ErrMailNotFound) {
+		return err
+	}
+	var targets []*repositories.MailFolder
+	if target != nil {
+		targets = append(targets, target)
+	}
+	return s.syncFolders(ctx, a, true, targets)
+}
+
+// syncFolders — одна сессия с ящиком: при refreshList — список папок, затем
+// новые письма, флаги и удалённые в каждой из folders.
+func (s *MailService) syncFolders(ctx context.Context, a *repositories.MailAccount, refreshList bool, folders []*repositories.MailFolder) error {
+	unlock := s.lock(a.ID)
+	defer unlock()
+	acc, err := s.clientAccount(a)
+	if err != nil {
+		return err
+	}
+	sess, err := mailclient.Open(acc)
+	if err != nil {
+		return s.connFailed(ctx, a, err)
+	}
+	defer sess.Close()
+	if refreshList {
+		list, err := sess.Folders()
+		if err != nil {
+			return s.connFailed(ctx, a, err)
+		}
+		if err := s.repo.ReplaceFolders(ctx, a.ID, list); err != nil {
+			return err
+		}
+	}
+	for _, f := range folders {
+		if err := s.syncFolder(ctx, sess, a.ID, f); err != nil {
+			if errors.Is(err, repositories.ErrMailNotFound) {
+				continue
+			}
+			return s.connFailed(ctx, a, err)
+		}
+	}
+	_ = s.repo.SetAccountStatus(ctx, a.ID, "ok", "", true)
+	return nil
+}
+
+func (s *MailService) connFailed(ctx context.Context, a *repositories.MailAccount, err error) error {
+	status := "error"
+	if errors.Is(err, mailclient.ErrAuth) {
+		status = "auth_error"
+	}
+	msg := describeConnErr(err, "IMAP")
+	_ = s.repo.SetAccountStatus(ctx, a.ID, status, msg, false)
+	return mailErr("%s", msg)
+}
+
+func (s *MailService) syncFolder(ctx context.Context, sess *mailclient.Session, accountID int, f *repositories.MailFolder) error {
+	// Папка могла пропасть при обновлении списка.
+	cur, err := s.repo.Folder(ctx, accountID, f.ID)
+	if err != nil {
+		return err
+	}
+	st, err := sess.Status(cur.Path)
+	if err != nil {
+		return err
+	}
+	if cur.UIDValidity != 0 && cur.UIDValidity != st.UIDValidity {
+		if err := s.repo.ResetFolder(ctx, cur.ID); err != nil {
+			return err
+		}
+		cur.LastUID = 0
+	}
+	if _, err := sess.OpenFolder(cur.Path); err != nil {
+		return err
+	}
+	var hs []mailclient.Header
+	if cur.LastUID == 0 {
+		hs, err = sess.FetchNewest(st.Total, mailInitialFetch)
+	} else if st.UIDNext == 0 || st.UIDNext > cur.LastUID+1 {
+		hs, err = sess.FetchUIDs(cur.LastUID+1, 0)
+	}
+	if err != nil {
+		return err
+	}
+	// Флаги и удалённые — по уже известным письмам.
+	known, err := s.repo.KnownUIDs(ctx, cur.ID)
+	if err != nil {
+		return err
+	}
+	if len(known) > 0 {
+		minUID, maxUID := known[0], known[0]
+		for _, u := range known {
+			if u < minUID {
+				minUID = u
+			}
+			if u > maxUID {
+				maxUID = u
+			}
+		}
+		flags, err := sess.FetchFlags(minUID, maxUID)
+		if err != nil {
+			return err
+		}
+		var gone []uint32
+		for _, u := range known {
+			if _, ok := flags[u]; !ok {
+				gone = append(gone, u)
+			}
+		}
+		if err := s.repo.ApplyFlags(ctx, cur.ID, flags, gone); err != nil {
+			return err
+		}
+	}
+	if err := s.repo.UpsertHeaders(ctx, accountID, cur.ID, hs); err != nil {
+		return err
+	}
+	for _, h := range hs {
+		if h.UID > cur.LastUID {
+			cur.LastUID = h.UID
+		}
+	}
+	cur.UIDValidity = st.UIDValidity
+	cur.Total, cur.Unread = int(st.Total), int(st.Unread)
+	return s.repo.SaveFolderState(ctx, cur)
+}
+
+// MessagePage — страница списка писем.
+type MessagePage struct {
+	Items []*repositories.MailMessage `json:"items"`
+	Total int                         `json:"total"`
+}
+
+// Messages — письма папки. Папку, которую ещё ни разу не открывали, сначала
+// загружает с сервера.
+func (s *MailService) Messages(ctx context.Context, userID, folderID int, q string, page, size int) (*MessagePage, error) {
+	a, err := s.account(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	f, err := s.repo.Folder(ctx, a.ID, folderID)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if f.SyncedAt == nil {
+		if err := s.syncFolders(ctx, a, false, []*repositories.MailFolder{f}); err != nil {
+			return nil, err
+		}
+	}
+	if size <= 0 || size > mailPageMax {
+		size = 50
+	}
+	if page < 1 {
+		page = 1
+	}
+	items, total, err := s.repo.ListMessages(ctx, f.ID, q, size, (page-1)*size)
+	if err != nil {
+		return nil, err
+	}
+	return &MessagePage{Items: items, Total: total}, nil
+}
+
+// message — письмо сотрудника и его папка.
+func (s *MailService) message(ctx context.Context, userID int, id int64) (*repositories.MailAccount, *repositories.MailFolder, *repositories.MailMessage, error) {
+	a, err := s.account(ctx, userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	m, err := s.repo.Message(ctx, a.ID, id)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	f, err := s.repo.Folder(ctx, a.ID, m.FolderID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return a, f, m, nil
+}
+
+// withSession — действие над ящиком в одной сессии.
+func (s *MailService) withSession(ctx context.Context, a *repositories.MailAccount, fn func(*mailclient.Session) error) error {
+	unlock := s.lock(a.ID)
+	defer unlock()
+	acc, err := s.clientAccount(a)
+	if err != nil {
+		return err
+	}
+	sess, err := mailclient.Open(acc)
+	if err != nil {
+		return s.connFailed(ctx, a, err)
+	}
+	defer sess.Close()
+	return fn(sess)
+}
+
+var errMailGone = mailErr("Письмо уже удалено или перенесено в другой программе — обновите список")
+
+// Message — письмо целиком; при первом открытии текст загружается с сервера,
+// письмо помечается прочитанным.
+func (s *MailService) Message(ctx context.Context, userID int, id int64) (*repositories.MailMessage, error) {
+	a, f, m, err := s.message(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	if m.BodyLoaded && m.Seen {
+		return m, nil
+	}
+	err = s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		if !m.BodyLoaded {
+			raw, err := sess.FetchRaw(f.Path, m.UID)
+			if err != nil {
+				return err
+			}
+			b, err := mailclient.Parse(raw)
+			if err != nil {
+				return err
+			}
+			snippet := mailclient.Snippet(b, 200)
+			if err := s.repo.SaveBody(ctx, m.ID, b, snippet); err != nil {
+				return err
+			}
+			m.BodyText, m.BodyHTML, m.HasRemoteImages, m.Snippet, m.References = b.Text, b.HTML, b.HasRemoteImages, snippet, b.References
+			m.Attachments = b.Attachments
+			if m.Attachments == nil {
+				m.Attachments = []mailclient.Attachment{}
+			}
+			m.HasAttachments = len(m.Attachments) > 0
+			m.BodyLoaded = true
+		}
+		if !m.Seen {
+			if err := sess.SetFlag(f.Path, m.UID, mailclient.FlagSeen, true); err != nil {
+				return err
+			}
+			m.Seen = true
+			_ = s.repo.SetMessageFlags(ctx, m.ID, m.Seen, m.Flagged, m.Answered)
+			_ = s.repo.AdjustUnread(ctx, f.ID, -1)
+		}
+		return nil
+	})
+	if errors.Is(err, mailclient.ErrNotFound) {
+		_ = s.repo.DeleteMessage(ctx, m)
+		return nil, errMailGone
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// SetFlags — прочитано / важное.
+func (s *MailService) SetFlags(ctx context.Context, userID int, id int64, seen, flagged *bool) (*repositories.MailMessage, error) {
+	a, f, m, err := s.message(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	err = s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		if seen != nil && *seen != m.Seen {
+			if err := sess.SetFlag(f.Path, m.UID, mailclient.FlagSeen, *seen); err != nil {
+				return err
+			}
+			delta := 1
+			if *seen {
+				delta = -1
+			}
+			_ = s.repo.AdjustUnread(ctx, f.ID, delta)
+			m.Seen = *seen
+		}
+		if flagged != nil && *flagged != m.Flagged {
+			if err := sess.SetFlag(f.Path, m.UID, mailclient.FlagFlagged, *flagged); err != nil {
+				return err
+			}
+			m.Flagged = *flagged
+		}
+		return s.repo.SetMessageFlags(ctx, m.ID, m.Seen, m.Flagged, m.Answered)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Move — перенести письмо в другую папку.
+func (s *MailService) Move(ctx context.Context, userID int, id int64, destFolderID int) error {
+	a, f, m, err := s.message(ctx, userID, id)
+	if err != nil {
+		return err
+	}
+	dest, err := s.repo.Folder(ctx, a.ID, destFolderID)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return mailErr("Папка не найдена")
+	}
+	if err != nil {
+		return err
+	}
+	if dest.ID == f.ID {
+		return nil
+	}
+	return s.moveTo(ctx, a, f, m, dest)
+}
+
+func (s *MailService) moveTo(ctx context.Context, a *repositories.MailAccount, f *repositories.MailFolder, m *repositories.MailMessage, dest *repositories.MailFolder) error {
+	err := s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		return sess.Move(f.Path, m.UID, dest.Path)
+	})
+	if err != nil {
+		return err
+	}
+	// В папке назначения письмо появится при её следующей проверке.
+	return s.repo.DeleteMessage(ctx, m)
+}
+
+// Delete — в корзину; из корзины — окончательно.
+func (s *MailService) Delete(ctx context.Context, userID int, id int64) error {
+	a, f, m, err := s.message(ctx, userID, id)
+	if err != nil {
+		return err
+	}
+	if f.Role != mailclient.RoleTrash {
+		trash, err := s.repo.FolderByRole(ctx, a.ID, mailclient.RoleTrash)
+		if err == nil {
+			return s.moveTo(ctx, a, f, m, trash)
+		}
+		if !errors.Is(err, repositories.ErrMailNotFound) {
+			return err
+		}
+		// Корзины в ящике нет — удаляем сразу.
+	}
+	if err := s.withSession(ctx, a, func(sess *mailclient.Session) error { return sess.Delete(f.Path, m.UID) }); err != nil {
+		return err
+	}
+	return s.repo.DeleteMessage(ctx, m)
+}
+
+// Attachment — вложение письма для скачивания.
+func (s *MailService) Attachment(ctx context.Context, userID int, id int64, index int) (*mailclient.Attachment, []byte, error) {
+	a, f, m, err := s.message(ctx, userID, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	var (
+		att  *mailclient.Attachment
+		data []byte
+	)
+	err = s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		raw, err := sess.FetchRaw(f.Path, m.UID)
+		if err != nil {
+			return err
+		}
+		att, data, err = mailclient.AttachmentData(raw, index)
+		return err
+	})
+	if errors.Is(err, mailclient.ErrNotFound) {
+		return nil, nil, ErrNotFound
+	}
+	return att, data, err
+}
+
+// UnreadCount — непрочитанные во «Входящих» (значок в меню).
+func (s *MailService) UnreadCount(ctx context.Context, userID int) (int, error) {
+	return s.repo.InboxUnread(ctx, userID)
+}
+
+// textToHTML — простой текст письма в HTML (переносы строк, ссылки не трогаем).
+func textToHTML(text string) string {
+	esc := html.EscapeString(text)
+	return `<div style="font-family:Arial,sans-serif;font-size:14px;white-space:pre-wrap">` + strings.ReplaceAll(esc, "\n", "<br>") + `</div>`
+}
+
+func addrLine(list []mailclient.Address) string {
+	parts := make([]string, 0, len(list))
+	for _, a := range list {
+		if a.Name != "" {
+			parts = append(parts, a.Name+" <"+a.Email+">")
+		} else {
+			parts = append(parts, a.Email)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// quoteOf — исходное письмо под ответом или пересылкой.
+func quoteOf(m *repositories.MailMessage, forward bool) (string, string) {
+	when := m.SentAt.In(time.FixedZone("Asia/Almaty", 5*3600)).Format("02.01.2006 15:04")
+	from := addrLine([]mailclient.Address{m.From})
+	var head string
+	if forward {
+		head = "-------- Пересылаемое сообщение --------\nОт: " + from + "\nДата: " + when + "\nТема: " + m.Subject + "\nКому: " + addrLine(m.To) + "\n\n"
+	} else {
+		head = when + ", " + from + " пишет:\n"
+	}
+	body := m.BodyText
+	if strings.TrimSpace(body) == "" && m.BodyHTML != "" {
+		body = mailclient.Snippet(&mailclient.Body{HTML: m.BodyHTML}, 1<<20)
+	}
+	var text string
+	if forward {
+		text = head + body
+	} else {
+		lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+		for i, l := range lines {
+			lines[i] = "> " + l
+		}
+		text = head + strings.Join(lines, "\n")
+	}
+	var htmlPart string
+	if m.BodyHTML != "" {
+		hh := strings.ReplaceAll(html.EscapeString(head), "\n", "<br>")
+		htmlPart = `<div style="font-family:Arial,sans-serif;font-size:13px;color:#555">` + hh + `</div>` +
+			`<blockquote style="margin:0 0 0 .8ex;border-left:2px solid #ccc;padding-left:1ex">` + m.BodyHTML + `</blockquote>`
+	}
+	return text, htmlPart
+}
+
+// Send — отправить письмо; копия кладётся в «Отправленные».
+func (s *MailService) Send(ctx context.Context, userID int, in MailSendInput) error {
+	a, err := s.account(ctx, userID)
+	if err != nil {
+		return err
+	}
+	to, err := mailclient.ParseAddressList(in.To)
+	if err != nil {
+		return mailErr("Проверьте адреса в поле «Кому»")
+	}
+	cc, err := mailclient.ParseAddressList(in.Cc)
+	if err != nil {
+		return mailErr("Проверьте адреса в поле «Копия»")
+	}
+	bcc, err := mailclient.ParseAddressList(in.Bcc)
+	if err != nil {
+		return mailErr("Проверьте адреса в поле «Скрытая копия»")
+	}
+	if len(to)+len(cc)+len(bcc) == 0 {
+		return mailErr("Укажите, кому отправить письмо")
+	}
+	out := mailclient.Outgoing{From: mailclient.Address{Name: a.DisplayName, Email: a.Email}, To: to, Cc: cc, Bcc: bcc,
+		Subject: strings.TrimSpace(in.Subject), Attachments: in.Attachments}
+	text := strings.TrimRight(in.Text, " \n")
+	if a.Signature != "" {
+		text += "\n\n-- \n" + a.Signature
+	}
+	htmlBody := textToHTML(text)
+
+	var orig *repositories.MailMessage
+	var origFolder *repositories.MailFolder
+	quoteID := in.ReplyToID
+	if quoteID == 0 {
+		quoteID = in.ForwardOfID
+	}
+	if quoteID > 0 {
+		// Текст исходного письма нужен для цитаты — загружаем, если ещё не открывали.
+		if orig, err = s.Message(ctx, userID, quoteID); err != nil {
+			return err
+		}
+		if origFolder, err = s.repo.Folder(ctx, a.ID, orig.FolderID); err != nil {
+			return err
+		}
+		qText, qHTML := quoteOf(orig, in.ForwardOfID > 0)
+		text += "\n\n" + qText
+		if qHTML != "" {
+			htmlBody += "<br>" + qHTML
+		} else {
+			htmlBody = textToHTML(text)
+		}
+		if in.ReplyToID > 0 {
+			out.InReplyTo, out.References = orig.MessageID, orig.References
+		}
+	}
+	out.Text, out.HTML = text, htmlBody
+
+	if in.ForwardOfID > 0 && len(orig.Attachments) > 0 {
+		err = s.withSession(ctx, a, func(sess *mailclient.Session) error {
+			raw, err := sess.FetchRaw(origFolder.Path, orig.UID)
+			if err != nil {
+				return err
+			}
+			for _, at := range orig.Attachments {
+				info, data, err := mailclient.AttachmentData(raw, at.Index)
+				if err != nil {
+					return err
+				}
+				out.Attachments = append(out.Attachments, mailclient.OutAttachment{Filename: info.Filename, ContentType: info.ContentType, Data: data})
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	total := 0
+	for _, at := range out.Attachments {
+		total += len(at.Data)
+	}
+	if total > mailMaxAttach {
+		return mailErr("Вложения больше 25 МБ — почтовые серверы такие письма не принимают")
+	}
+
+	built, err := mailclient.Build(out)
+	if err != nil {
+		return err
+	}
+	acc, err := s.clientAccount(a)
+	if err != nil {
+		return err
+	}
+	if err := mailclient.Send(acc, built); err != nil {
+		return mailErr("%s", describeConnErr(err, "отправка, SMTP"))
+	}
+	// Копия в «Отправленные» и отметка «отвечено» — уже после отправки:
+	// их сбой письмо не отменяет. Gmail кладёт копию сам.
+	if err := s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		if !strings.HasSuffix(strings.ToLower(a.IMAP.Host), "gmail.com") {
+			if sent, err := s.repo.FolderByRole(ctx, a.ID, mailclient.RoleSent); err == nil {
+				if err := sess.Append(sent.Path, built.Raw, true); err != nil {
+					log.Printf("[mail] account %d: copy to Sent failed: %v", a.ID, err)
+				}
+			}
+		}
+		if in.ReplyToID > 0 && orig != nil && !orig.Answered {
+			if err := sess.SetFlag(origFolder.Path, orig.UID, mailclient.FlagAnswered, true); err == nil {
+				_ = s.repo.SetMessageFlags(ctx, orig.ID, orig.Seen, orig.Flagged, true)
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("[mail] account %d: after-send step failed: %v", a.ID, err)
+	}
+	return nil
+}
+
+// RunWorker — фоновая проверка «Входящих» всех ящиков (для значка в меню).
+// Ящики с неверным паролем пропускаются, чтобы сервер не заблокировал вход.
+func (s *MailService) RunWorker(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		accounts, err := s.repo.ListAccounts(ctx)
+		if err != nil {
+			log.Printf("[mail] worker: list accounts: %v", err)
+			continue
+		}
+		for _, a := range accounts {
+			if a.Status == "auth_error" {
+				continue
+			}
+			inbox, err := s.repo.FolderByRole(ctx, a.ID, mailclient.RoleInbox)
+			if err != nil || inbox.SyncedAt == nil {
+				continue
+			}
+			if err := s.syncFolders(ctx, a, false, []*repositories.MailFolder{inbox}); err != nil {
+				log.Printf("[mail] worker: account %d: %v", a.ID, err)
+			}
+		}
+	}
+}

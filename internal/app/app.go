@@ -21,6 +21,7 @@ import (
 	"turcompany/internal/audit"
 	"turcompany/internal/config"
 	"turcompany/internal/handlers"
+	"turcompany/internal/mailclient"
 	"turcompany/internal/middleware"
 	"turcompany/internal/pdf"
 	"turcompany/internal/realtime"
@@ -695,6 +696,7 @@ func Run() {
 	// получить authMiddleware и ReadOnlyGuard.
 	calendarRepo := repositories.NewCalendarRepository(db)
 	routes.RegisterExtraRoutes(router, routes.ExtraHandlers{
+		Mail: newMailHandler(db, jwtSecret),
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
 		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
 		Employees: handlers.NewEmployeeHandler(services.NewEmployeeService(
@@ -708,6 +710,24 @@ func Run() {
 	if err := router.Run(addr); err != nil {
 		log.Fatal("[BOOT] Ошибка запуска сервера: ", err)
 	}
+}
+
+// newMailHandler — модуль «Почта» (04.12.2026). Пароли от ящиков шифруются
+// ключом MAIL_SECRET_KEY; без него — ключом от секрета входа (тогда при его
+// смене сотрудникам придётся ввести пароли от почты заново).
+func newMailHandler(db *sql.DB, jwtSecret []byte) *handlers.MailHandler {
+	secret := strings.TrimSpace(os.Getenv("MAIL_SECRET_KEY"))
+	if secret == "" {
+		log.Printf("[BOOT] mail: MAIL_SECRET_KEY not set, deriving mailbox password key from JWT secret")
+		secret = "mail-box:" + string(jwtSecret)
+	}
+	box, err := mailclient.NewBox(secret)
+	if err != nil {
+		log.Fatalf("[BOOT] mail: %v", err)
+	}
+	svc := services.NewMailService(repositories.NewMailRepository(db), box)
+	go svc.RunWorker(context.Background(), readDurationEnv("MAIL_SYNC_INTERVAL", 2*time.Minute))
+	return handlers.NewMailHandler(svc)
 }
 
 func readDurationEnv(name string, fallback time.Duration) time.Duration {
