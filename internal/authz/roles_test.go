@@ -177,7 +177,7 @@ func TestAllRolesHaveCanonicalDisplayNames(t *testing.T) {
 		RoleVisa:        "Визовый отдел",
 		RolePartner:     "Менеджер по партнёрам",
 		RoleHR:          "Отдел кадров",
-		RoleLegal:       "Юрист",
+		RoleLegal:       "Офис-менеджер",
 	}
 	if len(want) != len(Roles) {
 		t.Errorf("Roles map has %d entries, want %d", len(Roles), len(want))

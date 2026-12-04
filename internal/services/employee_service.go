@@ -63,9 +63,11 @@ func (e *EmployeeValidationError) Error() string { return e.Msg }
 
 func invalid(msg string) error { return &EmployeeValidationError{Msg: msg} }
 
-// CanManageEmployees — раздел «Сотрудники» и зарплаты.
+// CanManageEmployees — раздел «Сотрудники» и зарплаты. Офис-менеджеру (код
+// роли legal) раздел открыт с 04.12.2026, шаблоны — нет.
 func CanManageEmployees(roleID int) bool {
-	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleManagement || roleID == authz.RoleHR
+	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleManagement || roleID == authz.RoleHR ||
+		roleID == authz.RoleLegal
 }
 
 // CanManageHRTemplates — загрузка шаблонов кадровых документов.

@@ -39,7 +39,7 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			rem.POST("/:kind/:id/reschedule", h.Reminders.Reschedule)
 		}
 	}
-	// Сотрудники и кадровые документы (п.1–2). Доступ — админ, руководство,
+	// Сотрудники и кадровые документы (п.1–2). Доступ — админ, руководство, офис-менеджер,
 	// отдел кадров; шаблоны загружают админ и кадры (проверяет сервис).
 	if h.Employees != nil {
 		emp := r.Group("/employees")

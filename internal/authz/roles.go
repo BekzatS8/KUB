@@ -90,7 +90,7 @@ var Roles = map[int]RoleMeta{
 		ID:             RoleLegal,
 		Code:           "legal",
 		LegacyName:     "legal",
-		DisplayName:    "Юрист",
+		DisplayName:    "Офис-менеджер",
 		IsBusinessRole: true,
 	},
 }
