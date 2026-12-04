@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/lib/pq"
+
 	"turcompany/internal/models"
 )
 
@@ -51,6 +53,25 @@ func (r *FeedEventRepository) List(ctx context.Context, requesterID *int, status
 		LIMIT $3 OFFSET $4`
 
 	rows, err := r.db.QueryContext(ctx, query, requesterID, status, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFeedEventRows(rows)
+}
+
+// ListPendingByResource — заявки «в ожидании» по объекту (например, документу)
+// заданных типов, старые первыми.
+func (r *FeedEventRepository) ListPendingByResource(ctx context.Context, resourceID int, types []string) ([]*models.FeedEvent, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT fe.id, fe.event_type, fe.status, fe.requester_id, fe.requester_name,
+		       fe.payload, fe.resource_id, fe.reject_reason, fe.reviewer_id,
+		       TRIM(COALESCE(ru.first_name,'') || ' ' || COALESCE(ru.last_name,'')),
+		       fe.reviewed_at, fe.created_at
+		FROM feed_events fe
+		LEFT JOIN users ru ON ru.id = fe.reviewer_id
+		WHERE fe.resource_id = $1 AND fe.status = 'pending' AND fe.event_type = ANY($2)
+		ORDER BY fe.created_at, fe.id`, resourceID, pq.Array(types))
 	if err != nil {
 		return nil, err
 	}
