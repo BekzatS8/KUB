@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"turcompany/internal/handlers"
+	"turcompany/internal/middleware"
 )
 
 // ExtraHandlers — разделы ТЗ «доработки CRM КУБ» (ноябрь 2026), подключаемые
@@ -13,6 +14,7 @@ type ExtraHandlers struct {
 	Calendar  *handlers.CalendarHandler
 	Employees *handlers.EmployeeHandler
 	Reminders *handlers.ReminderHandler
+	Analytics *handlers.AnalyticsHandler
 }
 
 // RegisterExtraRoutes регистрирует разделы, требующие входа. Вызывать СТРОГО
@@ -37,6 +39,14 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			rem.POST("/:kind/:id/snooze", h.Reminders.Snooze)
 			rem.POST("/:kind/:id/dismiss", h.Reminders.Dismiss)
 			rem.POST("/:kind/:id/reschedule", h.Reminders.Reschedule)
+		}
+	}
+	// Раздел «Аналитика» (04.12.2026) — по праву reports.view, как прочие отчёты.
+	if h.Analytics != nil {
+		an := r.Group("/reports/analytics", middleware.RequirePermission("reports.view", "reports"))
+		{
+			an.GET("", h.Analytics.Get)
+			an.GET("/options", h.Analytics.Options)
 		}
 	}
 	// Сотрудники и кадровые документы (п.1–2). Доступ — админ, руководство, офис-менеджер,
