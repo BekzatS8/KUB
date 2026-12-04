@@ -77,6 +77,8 @@ type createClientRequest struct {
 	PassportExpireDate      string `json:"passport_expire_date"`
 	DriverLicenseIssueDate  string `json:"driver_license_issue_date"`
 	DriverLicenseExpireDate string `json:"driver_license_expire_date"`
+	IDIssueDate             string `json:"id_issue_date"`
+	IDExpireDate            string `json:"id_expire_date"`
 
 	PreviousLastName            string          `json:"previous_last_name"`
 	SpouseName                  string          `json:"spouse_name"`
@@ -143,6 +145,8 @@ type updateClientRequest struct {
 	PassportExpireDate      string `json:"passport_expire_date"`
 	DriverLicenseIssueDate  string `json:"driver_license_issue_date"`
 	DriverLicenseExpireDate string `json:"driver_license_expire_date"`
+	IDIssueDate             string `json:"id_issue_date"`
+	IDExpireDate            string `json:"id_expire_date"`
 
 	PreviousLastName            *string          `json:"previous_last_name"`
 	SpouseName                  *string          `json:"spouse_name"`
@@ -218,6 +222,8 @@ type patchClientRequest struct {
 	PassportExpireDate          *string `json:"passport_expire_date"`
 	DriverLicenseIssueDate      *string `json:"driver_license_issue_date"`
 	DriverLicenseExpireDate     *string `json:"driver_license_expire_date"`
+	IDIssueDate                 *string `json:"id_issue_date"`
+	IDExpireDate                *string `json:"id_expire_date"`
 	ContactInfo                 *string `json:"contact_info"`
 	TelegramUsername            *string `json:"telegram_username"`
 	InstagramUsername           *string `json:"instagram_username"`
@@ -360,7 +366,19 @@ func (h *ClientHandler) Create(c *gin.Context) {
 		return
 	}
 
+	idIssueDate, err := parseDateField("id_issue_date", req.IDIssueDate, false)
+	if err != nil {
+		writeDateError(c, err)
+		return
+	}
+	idExpireDate, err := parseDateField("id_expire_date", req.IDExpireDate, false)
+	if err != nil {
+		writeDateError(c, err)
+		return
+	}
+
 	client := buildClientFromCreateRequest(req, userID, birthDate, passportIssueDate, passportExpireDate, driverLicenseIssueDate, driverLicenseExpireDate)
+	client.IDIssueDate, client.IDExpireDate = idIssueDate, idExpireDate
 	id, err := h.Service.Create(client, userID, roleID)
 	if err != nil {
 		h.writeCreateClientError(c, err, userID, roleID)
@@ -464,30 +482,99 @@ func (h *ClientHandler) Update(c *gin.Context) {
 		badRequest(c, "Некорректные данные клиента")
 		return
 	}
-	birthDate, err := parseDateField("birth_date", req.BirthDate, false)
-	if err != nil {
+	if err := applyClientUpdateRequest(current, req); err != nil {
 		writeDateError(c, err)
 		return
+	}
+	if err := h.Service.Update(current, userID, roleID); err != nil {
+		if errors.Is(err, services.ErrClientAlreadyExists) {
+			conflict(c, ClientAlreadyExists, "Клиент с таким БИН/ИИН уже существует")
+			return
+		}
+		if errors.Is(err, services.ErrIndividualIINExists) {
+			conflict(c, ConflictCode, "Клиент с таким ИИН уже существует")
+			return
+		}
+		if errors.Is(err, services.ErrLegalBINExists) {
+			conflict(c, ConflictCode, "Клиент с таким БИН уже существует")
+			return
+		}
+		if errors.Is(err, services.ErrInvalidEmail) {
+			badRequestWithCode(c, InvalidEmailCode, "Некорректный формат email")
+			return
+		}
+		if errors.Is(err, services.ErrEmailAlreadyUsed) {
+			conflict(c, EmailAlreadyUsedCode, "Этот email уже указан у другого клиента")
+			return
+		}
+		if errors.Is(err, services.ErrClientNotFound) {
+			notFound(c, ClientNotFoundCode, "Клиент не найден")
+			return
+		}
+		if errors.Is(err, services.ErrClientEditNeedsApproval) {
+			forbidden(c, "Редактирование клиента визовым отделом требует подтверждения администратора — отправьте запрос через Ленту")
+			return
+		}
+		if errors.Is(err, services.ErrForbidden) || errors.Is(err, services.ErrReadOnly) {
+			forbidden(c, "У вас нет права редактировать этого клиента")
+			return
+		}
+		if errors.Is(err, services.ErrInvalidClientType) {
+			badRequest(c, "Некорректный тип клиента: выберите физическое или юридическое лицо")
+			return
+		}
+		if errors.Is(err, services.ErrInvalidEducationLevel) {
+			badRequest(c, "Некорректное значение поля «Образование». Выберите вариант из списка")
+			return
+		}
+		if errors.Is(err, services.ErrClientTypeImmutable) {
+			conflict(c, ConflictCode, "Тип клиента нельзя менять после создания")
+			return
+		}
+		if errors.Is(err, services.ErrSchemaMismatch) {
+			log.Printf("[clients][update][schema_mismatch] client_id=%d user_id=%d role_id=%d err=%v", id, userID, roleID, err)
+			internalError(c, "Ошибка базы данных: не применена нужная миграция. Обратитесь к администратору")
+			return
+		}
+		log.Printf("[clients][update][error] client_id=%d user_id=%d role_id=%d err=%v", id, userID, roleID, err)
+		badRequest(c, "Не удалось обновить клиента. Проверьте заполненные поля и попробуйте снова")
+		return
+	}
+	c.JSON(http.StatusOK, current)
+}
+
+
+// applyClientUpdateRequest переносит данные формы редактирования на клиента.
+// Им же применяется одобренная заявка на правку (ApplyClientEditPayload), чтобы
+// правка через подтверждение сохраняла ровно те же поля, что и прямая.
+func applyClientUpdateRequest(current *models.Client, req updateClientRequest) error {
+	birthDate, err := parseDateField("birth_date", req.BirthDate, false)
+	if err != nil {
+		return err
 	}
 	passportIssueDate, err := parseDateField("passport_issue_date", req.PassportIssueDate, false)
 	if err != nil {
-		writeDateError(c, err)
-		return
+		return err
 	}
 	passportExpireDate, err := parseDateField("passport_expire_date", req.PassportExpireDate, false)
 	if err != nil {
-		writeDateError(c, err)
-		return
+		return err
 	}
 	driverLicenseIssueDate, err := parseDateField("driver_license_issue_date", req.DriverLicenseIssueDate, false)
 	if err != nil {
-		writeDateError(c, err)
-		return
+		return err
 	}
 	driverLicenseExpireDate, err := parseDateField("driver_license_expire_date", req.DriverLicenseExpireDate, false)
 	if err != nil {
-		writeDateError(c, err)
-		return
+		return err
+	}
+	idIssueDate, err := parseDateField("id_issue_date", req.IDIssueDate, false)
+	if err != nil {
+		return err
+	}
+	idExpireDate, err := parseDateField("id_expire_date", req.IDExpireDate, false)
+	if err != nil {
+		return err
 	}
 	current.Name, current.BinIin, current.Address, current.ContactInfo = req.Name, req.BinIin, req.Address, req.ContactInfo
 	current.TelegramUsername, current.InstagramUsername = req.TelegramUsername, req.InstagramUsername
@@ -507,6 +594,7 @@ func (h *ClientHandler) Update(c *gin.Context) {
 	current.BirthPlace, current.Citizenship, current.Sex, current.MaritalStatus = req.BirthPlace, req.Citizenship, req.Sex, req.MaritalStatus
 	current.PassportIssueDate, current.PassportExpireDate = passportIssueDate, passportExpireDate
 	current.DriverLicenseIssueDate, current.DriverLicenseExpireDate = driverLicenseIssueDate, driverLicenseExpireDate
+	current.IDIssueDate, current.IDExpireDate = idIssueDate, idExpireDate
 	if req.PreviousLastName != nil {
 		current.PreviousLastName = *req.PreviousLastName
 	}
@@ -602,61 +690,7 @@ func (h *ClientHandler) Update(c *gin.Context) {
 	if req.LegalProfile != nil {
 		current.LegalProfile = req.LegalProfile
 	}
-	if err := h.Service.Update(current, userID, roleID); err != nil {
-		if errors.Is(err, services.ErrClientAlreadyExists) {
-			conflict(c, ClientAlreadyExists, "Клиент с таким БИН/ИИН уже существует")
-			return
-		}
-		if errors.Is(err, services.ErrIndividualIINExists) {
-			conflict(c, ConflictCode, "Клиент с таким ИИН уже существует")
-			return
-		}
-		if errors.Is(err, services.ErrLegalBINExists) {
-			conflict(c, ConflictCode, "Клиент с таким БИН уже существует")
-			return
-		}
-		if errors.Is(err, services.ErrInvalidEmail) {
-			badRequestWithCode(c, InvalidEmailCode, "Некорректный формат email")
-			return
-		}
-		if errors.Is(err, services.ErrEmailAlreadyUsed) {
-			conflict(c, EmailAlreadyUsedCode, "Этот email уже указан у другого клиента")
-			return
-		}
-		if errors.Is(err, services.ErrClientNotFound) {
-			notFound(c, ClientNotFoundCode, "Клиент не найден")
-			return
-		}
-		if errors.Is(err, services.ErrClientEditNeedsApproval) {
-			forbidden(c, "Редактирование клиента визовым отделом требует подтверждения администратора — отправьте запрос через Ленту")
-			return
-		}
-		if errors.Is(err, services.ErrForbidden) || errors.Is(err, services.ErrReadOnly) {
-			forbidden(c, "У вас нет права редактировать этого клиента")
-			return
-		}
-		if errors.Is(err, services.ErrInvalidClientType) {
-			badRequest(c, "Некорректный тип клиента: выберите физическое или юридическое лицо")
-			return
-		}
-		if errors.Is(err, services.ErrInvalidEducationLevel) {
-			badRequest(c, "Некорректное значение поля «Образование». Выберите вариант из списка")
-			return
-		}
-		if errors.Is(err, services.ErrClientTypeImmutable) {
-			conflict(c, ConflictCode, "Тип клиента нельзя менять после создания")
-			return
-		}
-		if errors.Is(err, services.ErrSchemaMismatch) {
-			log.Printf("[clients][update][schema_mismatch] client_id=%d user_id=%d role_id=%d err=%v", id, userID, roleID, err)
-			internalError(c, "Ошибка базы данных: не применена нужная миграция. Обратитесь к администратору")
-			return
-		}
-		log.Printf("[clients][update][error] client_id=%d user_id=%d role_id=%d err=%v", id, userID, roleID, err)
-		badRequest(c, "Не удалось обновить клиента. Проверьте заполненные поля и попробуйте снова")
-		return
-	}
-	c.JSON(http.StatusOK, current)
+	return nil
 }
 
 // DELETE /clients/:id
@@ -824,7 +858,7 @@ func (h *ClientHandler) Patch(c *gin.Context) {
 	addS("instagram_username", req.InstagramUsername)
 	addS("client_type", req.ClientType)
 
-	dateFields := map[string]*string{"birth_date": req.BirthDate, "passport_issue_date": req.PassportIssueDate, "passport_expire_date": req.PassportExpireDate, "driver_license_issue_date": req.DriverLicenseIssueDate, "driver_license_expire_date": req.DriverLicenseExpireDate}
+	dateFields := map[string]*string{"birth_date": req.BirthDate, "passport_issue_date": req.PassportIssueDate, "passport_expire_date": req.PassportExpireDate, "driver_license_issue_date": req.DriverLicenseIssueDate, "driver_license_expire_date": req.DriverLicenseExpireDate, "id_issue_date": req.IDIssueDate, "id_expire_date": req.IDExpireDate}
 	for field, ptr := range dateFields {
 		if ptr == nil {
 			continue
@@ -903,6 +937,10 @@ func clientDateFieldLabel(field string) string {
 		return "Дата выдачи водительского удостоверения"
 	case "driver_license_expire_date":
 		return "Дата окончания водительского удостоверения"
+	case "id_issue_date":
+		return "Дата выдачи удостоверения личности"
+	case "id_expire_date":
+		return "Дата окончания удостоверения личности"
 	default:
 		return field
 	}

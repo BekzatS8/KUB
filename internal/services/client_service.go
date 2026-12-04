@@ -336,6 +336,12 @@ func normalizeIndividualAliases(c *models.Client) {
 	if ip.DriverLicenseExpireDate != nil {
 		c.DriverLicenseExpireDate = ip.DriverLicenseExpireDate
 	}
+	if ip.IDIssueDate != nil {
+		c.IDIssueDate = ip.IDIssueDate
+	}
+	if ip.IDExpireDate != nil {
+		c.IDExpireDate = ip.IDExpireDate
+	}
 	if ip.PreviousLastName != "" {
 		c.PreviousLastName = ip.PreviousLastName
 	}

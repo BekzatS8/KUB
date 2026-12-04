@@ -26,6 +26,12 @@ type feedClientPatcher interface {
 	Delete(id int, userID, roleID int) error
 }
 
+// feedClientEditApplier применяет одобренную правку клиента полной формой
+// (тем же кодом, что и прямое сохранение), см. handlers.ClientEditApplier.
+type feedClientEditApplier interface {
+	ApplyClientEdit(clientID int, payload []byte, reviewerID int) error
+}
+
 // feedLeadUpdater / feedDealUpdater are the minimal interfaces needed to apply
 // an approved lead/deal edit or delete request (executed with admin credentials).
 type feedLeadUpdater interface {
@@ -92,6 +98,7 @@ type FeedEventService struct {
 	repo          *repositories.FeedEventRepository
 	userRepo      repositories.UserRepository
 	clientPatcher feedClientPatcher
+	clientEditor  feedClientEditApplier
 	leadUpdater   feedLeadUpdater
 	dealUpdater   feedDealUpdater
 	docCreator    feedDocumentCreator
@@ -121,6 +128,9 @@ func NewFeedEventService(
 // SetDriveRestorer подключает хранилище: отклонение drive_delete восстанавливает
 // удалённое.
 func (s *FeedEventService) SetDriveRestorer(r feedDriveRestorer) { s.driveRestorer = r }
+
+// SetClientEditApplier подключает применение правок клиента полной формой.
+func (s *FeedEventService) SetClientEditApplier(a feedClientEditApplier) { s.clientEditor = a }
 
 // Create stores a new pending feed event. The requester's display name is
 // resolved from the user repo and stored for display without extra joins.
@@ -244,6 +254,9 @@ func (s *FeedEventService) Reject(ctx context.Context, eventID, reviewerID int, 
 func (s *FeedEventService) applyEvent(ctx context.Context, e *models.FeedEvent, reviewerID int) error {
 	switch e.EventType {
 	case models.FeedEventTypePendingEditClient:
+		if e.ResourceID != nil && s.clientEditor != nil {
+			return s.clientEditor.ApplyClientEdit(*e.ResourceID, e.Payload, reviewerID)
+		}
 		if s.clientPatcher == nil || e.ResourceID == nil {
 			return errors.New("cannot apply client edit: missing client patcher or resource_id")
 		}

@@ -50,6 +50,9 @@ type Client struct {
 	PassportExpireDate      *time.Time `json:"passport_expire_date,omitempty"`
 	DriverLicenseIssueDate  *time.Time `json:"driver_license_issue_date,omitempty"`
 	DriverLicenseExpireDate *time.Time `json:"driver_license_expire_date,omitempty"`
+	// Даты выдачи и окончания удостоверения личности (замечание 04.12.2026).
+	IDIssueDate  *time.Time `json:"id_issue_date,omitempty"`
+	IDExpireDate *time.Time `json:"id_expire_date,omitempty"`
 
 	PreviousLastName            string          `json:"previous_last_name,omitempty"`
 	SpouseName                  string          `json:"spouse_name,omitempty"`
@@ -136,6 +139,8 @@ type ClientIndividualProfile struct {
 	PassportExpireDate          *time.Time      `json:"passport_expire_date,omitempty"`
 	DriverLicenseIssueDate      *time.Time      `json:"driver_license_issue_date,omitempty"`
 	DriverLicenseExpireDate     *time.Time      `json:"driver_license_expire_date,omitempty"`
+	IDIssueDate                 *time.Time      `json:"id_issue_date,omitempty"`
+	IDExpireDate                *time.Time      `json:"id_expire_date,omitempty"`
 	PreviousLastName            string          `json:"previous_last_name,omitempty"`
 	SpouseName                  string          `json:"spouse_name,omitempty"`
 	SpouseContacts              string          `json:"spouse_contacts,omitempty"`

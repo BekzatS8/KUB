@@ -632,6 +632,7 @@ func Run() {
 	// Удаление сотрудником — в Ленту; отклонение там восстанавливает удалённое.
 	driveService.SetNotifier(feedEventSvc)
 	feedEventSvc.SetDriveRestorer(driveService)
+	feedEventSvc.SetClientEditApplier(handlers.NewClientEditApplier(clientService))
 	driveHandler := handlers.NewDriveHandler(driveService)
 	driveBackend := "local"
 	if cfg.S3.Enabled {

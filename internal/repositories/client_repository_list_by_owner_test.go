@@ -226,7 +226,7 @@ func TestListByOwnerHandlesNullPrimaryEmail(t *testing.T) {
 }
 
 func testClientColumns() []string {
-	cols := make([]string, 89)
+	cols := make([]string, 91)
 	for i := range cols {
 		cols[i] = "c" + strconv.Itoa(i+1)
 	}
@@ -244,7 +244,8 @@ func testClientRowValues(id int, ownerID int, clientType string) []driver.Value 
 		nil, nil, nil, nil, nil, nil,
 		"Last", "First", "Middle", "123456789012", "ID1", "PS", "PN", "",
 		"Reg", "Act", "KZ", "Trip", now, "BirthPlace",
-		"Cit", "M", "Single", now, now, now, now,
+		// ..., паспорт выдан/до, ВУ выдано/до, удостоверение выдано/до
+		"Cit", "M", "Single", now, now, now, now, now, now,
 		"Prev", "Spouse", "SpousePhone", true, []byte(`["child"]`),
 		"Edu", "Job", "Trips", "Relatives", "Trusted",
 		"higher", "Spec", "+70000000009", "DL123", "Uni", "UniAddr", "Manager", "USA,DE", "No",
