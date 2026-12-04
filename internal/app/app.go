@@ -696,7 +696,8 @@ func Run() {
 	// получить authMiddleware и ReadOnlyGuard.
 	calendarRepo := repositories.NewCalendarRepository(db)
 	routes.RegisterExtraRoutes(router, routes.ExtraHandlers{
-		Mail: newMailHandler(db, jwtSecret),
+		Mail:      newMailHandler(db, jwtSecret),
+		Analytics: handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db)),
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
 		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
 		Employees: handlers.NewEmployeeHandler(services.NewEmployeeService(
