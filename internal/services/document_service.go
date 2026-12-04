@@ -118,6 +118,23 @@ type FeedNotifier interface {
 	Create(ctx context.Context, requesterID int, eventType string, payload json.RawMessage, resourceID *int) (*models.FeedEvent, error)
 }
 
+// feedDocumentResolver — закрытие заявок Ленты после проверки документа в
+// карточке (реализует FeedEventService).
+type feedDocumentResolver interface {
+	ResolveDocumentRequests(ctx context.Context, docID int64, action string, reviewerID int) (bool, []error)
+}
+
+// ResolveFeedAfterReview вызывается хендлером после того, как ревьюер сам
+// утвердил или вернул документ: заявки в Ленте по нему закрываются, а
+// отложенная отправка на подпись выполняется. sent — документ ушёл клиенту.
+func (s *DocumentService) ResolveFeedAfterReview(ctx context.Context, docID int64, action string, reviewerID int) (sent bool, errs []error) {
+	r, ok := s.feedNotifier.(feedDocumentResolver)
+	if !ok || r == nil {
+		return false, nil
+	}
+	return r.ResolveDocumentRequests(ctx, docID, action, reviewerID)
+}
+
 // SetFeedNotifier подключает уведомления в Ленту (создание feed-событий).
 func (s *DocumentService) SetFeedNotifier(n FeedNotifier) {
 	s.feedNotifier = n

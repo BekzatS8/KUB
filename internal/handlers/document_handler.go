@@ -600,7 +600,18 @@ func (h *DocumentHandler) Review(c *gin.Context) {
 		internalError(c, "Failed to review document")
 		return
 	}
-	c.Status(http.StatusOK)
+	// Заявки в Ленте по документу закрываются, отложенная отправка клиенту
+	// выполняется сразу — не нужно отдельно одобрять их администратору.
+	sent, errs := h.Service.ResolveFeedAfterReview(c.Request.Context(), id, body.Action, userID)
+	resp := gin.H{"status": "ok", "sent_to_client": sent}
+	if len(errs) > 0 {
+		msgs := make([]string, 0, len(errs))
+		for _, e := range errs {
+			msgs = append(msgs, e.Error())
+		}
+		resp["feed_errors"] = msgs
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // POST /documents/:id/sign

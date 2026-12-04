@@ -219,6 +219,53 @@ func (s *FeedEventService) Approve(ctx context.Context, eventID, reviewerID int)
 	return s.repo.GetByID(ctx, eventID)
 }
 
+// ResolveDocumentRequests закрывает заявки Ленты по документу, который
+// ревьюер (админ/руководство/ОКК) проверил прямо в карточке документа.
+// Раньше заявки оставались висеть, и документ уходил клиенту на подпись,
+// только когда администратор отдельно одобрял их в Ленте.
+//   - approve: заявка на проверку считается одобренной, а отложенная отправка
+//     на подпись выполняется (документ уходит клиенту);
+//   - return: обе заявки отклоняются — документ вернули на доработку.
+//
+// Ошибки отправки не откатывают утверждение: заявка остаётся в Ленте, их
+// возвращают вызывающему для сообщения пользователю.
+func (s *FeedEventService) ResolveDocumentRequests(ctx context.Context, docID int64, action string, reviewerID int) (sent bool, errs []error) {
+	events, err := s.repo.ListPendingByResource(ctx, int(docID), []string{
+		models.FeedEventTypePendingReviewDocument, models.FeedEventTypePendingSendDocument,
+	})
+	if err != nil {
+		log.Printf("[feed][doc-review] list pending doc=%d: %v", docID, err)
+		return false, []error{err}
+	}
+	for _, e := range events {
+		switch action {
+		case "approve":
+			// Одна отправка на документ: повторные заявки (менеджер нажал
+			// «Отправить» дважды) закрываем без второго СМС клиенту.
+			if e.EventType == models.FeedEventTypePendingSendDocument && sent {
+				if uerr := s.repo.UpdateStatus(ctx, e.ID, models.FeedEventStatusApproved, reviewerID, nil); uerr != nil {
+					errs = append(errs, uerr)
+				}
+				continue
+			}
+			if _, aerr := s.Approve(ctx, e.ID, reviewerID); aerr != nil && !errors.Is(aerr, ErrFeedEventAlreadyResolved) {
+				log.Printf("[feed][doc-review] approve event=%d type=%s doc=%d: %v", e.ID, e.EventType, docID, aerr)
+				errs = append(errs, aerr)
+				continue
+			}
+			if e.EventType == models.FeedEventTypePendingSendDocument {
+				sent = true
+			}
+		case "return":
+			reason := "Документ возвращён на доработку"
+			if _, rerr := s.Reject(ctx, e.ID, reviewerID, reason); rerr != nil && !errors.Is(rerr, ErrFeedEventAlreadyResolved) {
+				errs = append(errs, rerr)
+			}
+		}
+	}
+	return sent, errs
+}
+
 // Reject marks the event as rejected with an optional reason.
 func (s *FeedEventService) Reject(ctx context.Context, eventID, reviewerID int, reason string) (*models.FeedEvent, error) {
 	e, err := s.repo.GetByID(ctx, eventID)
