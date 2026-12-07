@@ -16,6 +16,26 @@ type ExtraHandlers struct {
 	Reminders *handlers.ReminderHandler
 	Mail      *handlers.MailHandler
 	Analytics *handlers.AnalyticsHandler
+	Site      *handlers.SiteIntegrationHandler
+}
+
+// RegisterSitePublicRoutes — API для сервера сайта kubvisa.kz (07.12.2026).
+// Вход по ключу доступа сайта, без JWT, поэтому вызывать ДО SetupRoutes.
+func RegisterSitePublicRoutes(r *gin.Engine, h *handlers.SiteIntegrationHandler) {
+	if h == nil {
+		return
+	}
+	site := r.Group("/site/v1", h.Auth())
+	{
+		site.POST("/leads", h.CreateLead)
+		site.POST("/contacts/lookup", h.Lookup)
+		site.GET("/contacts/:id/cases", h.Cases)
+		site.GET("/contacts/:id/tickets", h.ContactTickets)
+		site.POST("/tickets", h.CreateTicket)
+		site.POST("/tickets/:id/messages", h.AddTicketMessage)
+		site.GET("/dictionaries", h.Dictionaries)
+		site.GET("/events", h.Events)
+	}
 }
 
 // RegisterExtraRoutes регистрирует разделы, требующие входа. Вызывать СТРОГО
@@ -62,6 +82,31 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			m.GET("/messages/:id/attachments/:idx", h.Mail.Attachment)
 			m.POST("/send", h.Mail.Send)
 		}
+	}
+	// Интеграция сайта kubvisa.kz: настройки (админ, руководство) и обращения
+	// клиентов из личного кабинета для сотрудников.
+	if h.Site != nil {
+		cfg := r.Group("/integrations/site")
+		{
+			cfg.GET("/settings", h.Site.GetSettings)
+			cfg.PUT("/settings", h.Site.SaveSettings)
+			cfg.POST("/api-key", h.Site.RotateAPIKey)
+			cfg.DELETE("/api-key", h.Site.RevokeAPIKey)
+			cfg.POST("/webhook-secret", h.Site.RotateWebhookSecret)
+			cfg.POST("/webhook-test", h.Site.TestWebhook)
+			cfg.GET("/stage-titles", h.Site.GetStageTitles)
+			cfg.PUT("/stage-titles", h.Site.SaveStageTitles)
+			cfg.GET("/events", h.Site.EventLog)
+		}
+		st := r.Group("/site-tickets")
+		{
+			st.GET("", h.Site.StaffList)
+			st.GET("/count", h.Site.StaffCount)
+			st.GET("/:id", h.Site.StaffGet)
+			st.POST("/:id/reply", h.Site.StaffReply)
+			st.PATCH("/:id", h.Site.StaffSetStatus)
+		}
+		r.GET("/clients/:id/site-tickets", h.Site.ClientTickets)
 	}
 	// Раздел «Аналитика» (04.12.2026) — по праву reports.view, как прочие отчёты.
 	if h.Analytics != nil {

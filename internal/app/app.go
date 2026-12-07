@@ -645,6 +645,19 @@ func Run() {
 	log.Printf("[BOOT] drive: storage=%s max_upload_mb=%d office_preview=%v",
 		driveBackend, driveService.MaxUploadBytes()>>20, cfg.LibreOffice.Enable)
 
+	// Интеграция сайта kubvisa.kz (07.12.2026): API сайта по ключу доступа —
+	// до SetupRoutes, чтобы не попасть под вход по JWT; события — вебхуком.
+	siteRepo := repositories.NewSiteIntegrationRepository(db)
+	siteDispatcher := services.NewSiteWebhookDispatcher(siteRepo)
+	go siteDispatcher.Run(context.Background())
+	var siteNotify func(chatID int64, text string) error
+	if tgSvc != nil {
+		siteNotify = tgSvc.SendMessage
+	}
+	siteHandler := handlers.NewSiteIntegrationHandler(siteRepo, clientService, siteDispatcher, siteNotify,
+		cfg.Frontend.Host, strings.TrimSpace(os.Getenv("API_PUBLIC_URL")))
+	routes.RegisterSitePublicRoutes(router, siteHandler)
+
 	routes.SetupRoutes(
 		router,
 		userHandler,
@@ -698,6 +711,7 @@ func Run() {
 	routes.RegisterExtraRoutes(router, routes.ExtraHandlers{
 		Mail:      newMailHandler(db, jwtSecret),
 		Analytics: handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db)),
+		Site:      siteHandler,
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
 		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
 		Employees: handlers.NewEmployeeHandler(services.NewEmployeeService(

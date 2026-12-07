@@ -1,0 +1,11 @@
+DROP TRIGGER IF EXISTS site_deal_events_trg ON deals;
+DROP FUNCTION IF EXISTS site_deal_events();
+DROP FUNCTION IF EXISTS site_case_json(INT);
+DROP FUNCTION IF EXISTS site_visa_type_code(INT);
+DROP FUNCTION IF EXISTS site_public_stage(INT);
+DROP TABLE IF EXISTS site_events;
+DROP TABLE IF EXISTS site_stage_titles;
+DROP TABLE IF EXISTS site_ticket_messages;
+DROP TABLE IF EXISTS site_tickets;
+DROP TABLE IF EXISTS site_lead_requests;
+DROP TABLE IF EXISTS site_contacts;

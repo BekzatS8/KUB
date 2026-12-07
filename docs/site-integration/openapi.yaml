@@ -1,0 +1,469 @@
+openapi: 3.1.0
+info:
+  title: CRM КУБ — API для сайта kubvisa.kz
+  version: "1.0"
+  description: |
+    API для сервера сайта kubvisa.kz: заявки, поиск карточки, визовые услуги, обращения, события.
+    Запросы только с сервера сайта, ключ доступа в заголовке Authorization: Bearer.
+    Подробности и правила — в README.md, инструкция для ИИ — в AI_INSTRUCTIONS.md.
+servers:
+  - url: https://api.kubcrm.kz/site/v1
+security:
+  - bearerKey: []
+
+paths:
+  /leads:
+    post:
+      summary: Найти или создать карточку клиента и создать лид
+      operationId: createLead
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Номер заявки на сайте. Повтор с тем же ключом и теми же данными возвращает тот же ответ; с другими данными — 409.
+          schema: { type: string, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LeadRequest" }
+            example:
+              contact: { last_name: Сериков, first_name: Айдос, phone: "+77001234567", city: Шымкент }
+              lead: { kind: visa, country: Канада, visa_type: work, vacancy: null, branch: shymkent, comment: Интересует выезд весной }
+              source: { page: /visas/canada/work, utm_source: instagram, utm_medium: social, utm_campaign: autumn }
+              consent_at: "2026-12-06T14:20:00+05:00"
+      responses:
+        "200":
+          description: Лид создан (или повтор — тот же ответ)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeadResponse" }
+        "400": { $ref: "#/components/responses/InvalidJSON" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /contacts/lookup:
+    post:
+      summary: Найти карточку по подтверждённому телефону
+      description: Вызывать только для телефона, подтверждённого кодом. Ответ found делает карточку известной сайту.
+      operationId: lookupContact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { type: string, example: "+77001234567" }
+                iin: { type: string, pattern: "^\\d{12}$", example: "900101300123" }
+      responses:
+        "200":
+          description: Результат поиска
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [match]
+                properties:
+                  match: { type: string, enum: [found, not_found, mismatch] }
+                  contact_id: { type: integer, description: Только при match = found }
+              examples:
+                found: { value: { match: found, contact_id: 18342 } }
+                not_found: { value: { match: not_found } }
+                mismatch: { value: { match: mismatch } }
+        "400": { $ref: "#/components/responses/InvalidJSON" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /contacts/{contact_id}/cases:
+    get:
+      summary: Визовые услуги клиента и их публичные этапы
+      operationId: listCases
+      parameters:
+        - $ref: "#/components/parameters/ContactID"
+      responses:
+        "200":
+          description: Услуги, новые сверху
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items: { $ref: "#/components/schemas/Case" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /contacts/{contact_id}/tickets:
+    get:
+      summary: Обращения клиента с перепиской
+      operationId: listTickets
+      parameters:
+        - $ref: "#/components/parameters/ContactID"
+      responses:
+        "200":
+          description: Обращения, последние по активности сверху
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tickets]
+                properties:
+                  tickets:
+                    type: array
+                    items: { $ref: "#/components/schemas/Ticket" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /tickets:
+    post:
+      summary: Создать обращение
+      description: Повтор с тем же site_ticket_id и теми же contact_id и subject возвращает уже созданное обращение; с другими — 409.
+      operationId: createTicket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact_id, site_ticket_id, subject, text]
+              properties:
+                contact_id: { type: integer }
+                site_ticket_id: { type: string, maxLength: 100 }
+                subject: { type: string, maxLength: 300 }
+                text: { type: string, maxLength: 10000 }
+            example: { contact_id: 18342, site_ticket_id: t-000152, subject: Вопрос по документам, text: Нужно ли переводить справку с работы? }
+      responses:
+        "200":
+          description: Обращение создано (или повтор)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket_id, status]
+                properties:
+                  ticket_id: { type: integer }
+                  status: { $ref: "#/components/schemas/TicketStatus" }
+        "400": { $ref: "#/components/responses/InvalidJSON" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /tickets/{ticket_id}/messages:
+    post:
+      summary: Дополнение клиента к обращению
+      description: Отвеченное или закрытое обращение снова становится new.
+      operationId: addTicketMessage
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema: { type: integer }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Номер сообщения на сайте — защищает от дублей при повторе.
+          schema: { type: string, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, maxLength: 10000 }
+      responses:
+        "200":
+          description: Сообщение добавлено (или повтор)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message_id, ticket_id, status]
+                properties:
+                  message_id: { type: integer }
+                  ticket_id: { type: integer }
+                  status: { $ref: "#/components/schemas/TicketStatus" }
+        "400": { $ref: "#/components/responses/InvalidJSON" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /dictionaries:
+    get:
+      summary: Справочники
+      operationId: getDictionaries
+      responses:
+        "200":
+          description: Справочники
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [branches, lead_kinds, visa_types, public_stages, ticket_statuses]
+                properties:
+                  branches:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, code, name]
+                      properties:
+                        id: { type: integer, description: Постоянный номер филиала }
+                        code: { type: string, description: Код из названия филиала (shymkent); меняется при переименовании }
+                        name: { type: string }
+                  lead_kinds: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
+                  visa_types: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
+                  public_stages: { type: array, items: { type: string } }
+                  ticket_statuses: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /events:
+    get:
+      summary: События после указанного (запасной способ к вебхуку)
+      operationId: listEvents
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: Последний обработанный event_id (evt_123). Пусто — с начала.
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: События по возрастанию номера
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, last_event_id, has_more]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/Event" }
+                  last_event_id: { type: string, description: Передать в after в следующий раз (пусто, если событий ещё не было) }
+                  has_more: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+webhooks:
+  crmEvent:
+    post:
+      summary: Событие из CRM на адрес вебхука сайта
+      description: |
+        Подпись: X-Signature = "sha256=" + hex(HMAC-SHA256(secret, X-Timestamp + "." + rawBody)).
+        Отклонять неверную подпись и X-Timestamp старше 5 минут. Отвечать 2xx за 5 секунд.
+        Повторы: 1 мин, 5 мин, 15 мин, 1 ч, 6 ч, 24 ч. Дубли распознавать по event_id; порядок не гарантирован.
+      parameters:
+        - { name: X-Timestamp, in: header, required: true, schema: { type: string }, description: Unix-время отправки в секундах }
+        - { name: X-Signature, in: header, required: true, schema: { type: string } }
+        - { name: X-Event-Id, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Event" }
+      responses:
+        "200": { description: Принято }
+
+components:
+  securitySchemes:
+    bearerKey:
+      type: http
+      scheme: bearer
+      description: Ключ доступа сайта (kubsite_…), выдаёт администратор CRM.
+
+  parameters:
+    ContactID:
+      name: contact_id
+      in: path
+      required: true
+      description: Номер карточки, известной сайту (из POST /leads или POST /contacts/lookup)
+      schema: { type: integer }
+
+  schemas:
+    CodeName:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string }
+        name: { type: string }
+
+    LeadRequest:
+      type: object
+      required: [contact, lead, source, consent_at]
+      properties:
+        contact:
+          type: object
+          required: [last_name, first_name, phone]
+          properties:
+            last_name: { type: string, maxLength: 100 }
+            first_name: { type: string, maxLength: 100 }
+            phone: { type: string, description: "+7XXXXXXXXXX (8XXXXXXXXXX тоже принимается)" }
+            email: { type: string }
+            city: { type: string, maxLength: 100 }
+            iin: { type: string, pattern: "^\\d{12}$" }
+        lead:
+          type: object
+          required: [kind, branch]
+          properties:
+            kind: { type: string, enum: [visa, vacancy, consultation] }
+            country: { type: string, maxLength: 100 }
+            visa_type: { type: string, enum: [tourist, work, study, business, medical, guest, other] }
+            vacancy:
+              description: Название вакансии строкой или объект с названием и номером на сайте
+              oneOf:
+                - { type: "null" }
+                - { type: string, maxLength: 300 }
+                - type: object
+                  properties:
+                    title: { type: string }
+                    id: { type: [string, integer] }
+            branch:
+              description: Код филиала из справочника (shymkent) или его id
+              oneOf:
+                - { type: string }
+                - { type: integer }
+            comment: { type: string, maxLength: 4000 }
+        source:
+          type: object
+          required: [page]
+          properties:
+            page: { type: string, maxLength: 500 }
+            utm_source: { type: string }
+            utm_medium: { type: string }
+            utm_campaign: { type: string }
+            utm_content: { type: string }
+            utm_term: { type: string }
+          additionalProperties: { type: string, description: Принимаются любые utm_* }
+        consent_at: { type: string, format: date-time }
+
+    LeadResponse:
+      type: object
+      required: [contact_id, lead_id, contact_created, possible_duplicate]
+      properties:
+        contact_id: { type: integer }
+        lead_id: { type: integer }
+        contact_created: { type: boolean, description: true — карточка создана этой заявкой }
+        possible_duplicate: { type: boolean, description: true — подошли несколько карточек, лид привязан к самой свежей }
+
+    Case:
+      type: object
+      required: [case_id, country, visa_type, public_stage, updated_at]
+      properties:
+        case_id: { type: integer }
+        country: { type: [string, "null"] }
+        visa_type: { type: [string, "null"], enum: [tourist, work, study, business, medical, guest, other, null] }
+        public_stage: { type: [string, "null"], description: Текст этапа для клиента }
+        updated_at: { type: string, format: date-time, description: Последняя смена этапа }
+
+    TicketStatus:
+      type: string
+      enum: [new, in_progress, answered, closed]
+
+    TicketMessage:
+      type: object
+      required: [id, author, text, created_at]
+      properties:
+        id: { type: integer }
+        author: { type: string, enum: [client, staff] }
+        text: { type: string }
+        created_at: { type: string, format: date-time }
+
+    Ticket:
+      type: object
+      required: [ticket_id, site_ticket_id, subject, status, created_at, updated_at, messages]
+      properties:
+        ticket_id: { type: integer }
+        site_ticket_id: { type: string }
+        subject: { type: string }
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        messages:
+          type: array
+          items: { $ref: "#/components/schemas/TicketMessage" }
+
+    Event:
+      type: object
+      required: [event_id, type, occurred_at]
+      description: Набор полей зависит от type (см. README, раздел 5.2)
+      properties:
+        event_id: { type: string, example: evt_55120 }
+        type: { type: string, enum: [case.created, case.stage_changed, ticket.replied, ticket.status_changed, ping] }
+        occurred_at: { type: string, format: date-time }
+        contact_id: { type: integer }
+        case_id: { type: integer }
+        country: { type: [string, "null"] }
+        visa_type: { type: [string, "null"] }
+        public_stage: { type: [string, "null"] }
+        updated_at: { type: string, format: date-time }
+        ticket_id: { type: integer }
+        site_ticket_id: { type: string }
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        message: { $ref: "#/components/schemas/TicketMessage" }
+
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [invalid_json, validation_failed, unauthorized, not_found, contact_not_found, ticket_not_found, idempotency_conflict, rate_limited, internal_error]
+        message: { type: string }
+        fields:
+          type: array
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field: { type: string }
+              reason: { type: string }
+
+  responses:
+    InvalidJSON:
+      description: Тело запроса — не JSON. Не повторять.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Validation:
+      description: Неверные данные, в fields — поле и причина. Не повторять.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: Нет ключа или ключ неверный. Не повторять.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: Карточка не известна сайту или обращение не найдено. Не повторять.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    IdempotencyConflict:
+      description: Тот же ключ идемпотентности с другими данными. Не повторять.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    RateLimited:
+      description: Больше 300 запросов в минуту. Повторить через Retry-After секунд.
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Internal:
+      description: Сбой CRM. Повторять через 1 мин, 5 мин, 15 мин, 1 ч, 6 ч, 24 ч.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
