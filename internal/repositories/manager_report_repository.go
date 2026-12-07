@@ -475,3 +475,157 @@ func reportSnippet(contentJSON, q string) string {
 	}
 	return ""
 }
+
+// ErrReportNotTable — строки можно переносить только в лист-таблицу, не в
+// блокнот.
+var ErrReportNotTable = errors.New("report is not a table")
+
+// ErrReportTooLarge — после переноса лист превысил бы предел размера, и
+// дальше его нельзя было бы сохранить.
+var ErrReportTooLarge = errors.New("report is too large")
+
+// MaxManagerReportBytes — предел размера содержимого листа (тот же, что при
+// сохранении).
+const MaxManagerReportBytes = 2 << 20
+
+// reportColumnKey — ключ столбца для сопоставления листов: регистр и пробелы не
+// важны, «Статус» и «Тип визы» — один столбец (фронт показывает «Статус» как
+// «Тип визы»).
+func reportColumnKey(name string) string {
+	k := strings.ToLower(strings.TrimSpace(name))
+	if k == "статус" {
+		return "тип визы"
+	}
+	return k
+}
+
+// AppendRows дописывает строки в конец листа сотрудника (перенос/копирование
+// строк между листами «Мои отчёты», замечание 04.12.2026). Столбцы
+// сопоставляются по названию; столбцы, которых в листе нет, добавляются в
+// конец. Порядок вкладок не меняется. Всё — в одной транзакции с блокировкой
+// строки, чтобы параллельное сохранение не потеряло перенос.
+// false — листа нет, он чужой или в корзине.
+func (r *ManagerReportRepository) AppendRows(ctx context.Context, id, userID int, columns []string, rows [][]string) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("append rows: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var raw []byte
+	err = tx.QueryRowContext(ctx, `
+		SELECT content FROM manager_reports
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+		FOR UPDATE`, id, userID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("append rows: load: %w", err)
+	}
+
+	// Остальные поля содержимого (ширины и т.п.) сохраняем как есть.
+	doc := map[string]json.RawMessage{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return false, fmt.Errorf("append rows: parse: %w", err)
+		}
+	}
+	var kind string
+	if v, ok := doc["kind"]; ok {
+		_ = json.Unmarshal(v, &kind)
+	}
+	if kind == "note" {
+		return false, ErrReportNotTable
+	}
+	var dstCols []string
+	var dstRows [][]string
+	var widths []json.RawMessage
+	if v, ok := doc["columns"]; ok {
+		_ = json.Unmarshal(v, &dstCols)
+	}
+	if v, ok := doc["rows"]; ok {
+		_ = json.Unmarshal(v, &dstRows)
+	}
+	if v, ok := doc["widths"]; ok {
+		_ = json.Unmarshal(v, &widths)
+	}
+	if len(dstCols) == 0 {
+		dstCols = append([]string(nil), columns...)
+	}
+
+	index := make(map[string]int, len(dstCols))
+	for i, c := range dstCols {
+		if _, dup := index[reportColumnKey(c)]; !dup {
+			index[reportColumnKey(c)] = i
+		}
+	}
+	// куда класть каждый входящий столбец; новые столбцы — в конец листа
+	target := make([]int, len(columns))
+	for i, c := range columns {
+		key := reportColumnKey(c)
+		if key == "" {
+			target[i] = -1
+			continue
+		}
+		if j, ok := index[key]; ok {
+			target[i] = j
+			continue
+		}
+		dstCols = append(dstCols, c)
+		index[key] = len(dstCols) - 1
+		target[i] = len(dstCols) - 1
+	}
+	for i := range dstRows {
+		for len(dstRows[i]) < len(dstCols) {
+			dstRows[i] = append(dstRows[i], "")
+		}
+	}
+	for _, src := range rows {
+		row := make([]string, len(dstCols))
+		var lost []string
+		for i, cell := range src {
+			if i < len(target) && target[i] >= 0 {
+				if row[target[i]] == "" {
+					row[target[i]] = cell
+				} else if cell != "" {
+					row[target[i]] += "\n" + cell
+				}
+			} else if strings.TrimSpace(cell) != "" {
+				lost = append(lost, cell)
+			}
+		}
+		// ячейки без названия столбца не теряем — дописываем в последний столбец
+		if len(lost) > 0 && len(row) > 0 {
+			last := len(row) - 1
+			row[last] = strings.TrimSpace(strings.Join(append([]string{row[last]}, lost...), "\n"))
+		}
+		dstRows = append(dstRows, row)
+	}
+	// ширины новых столбцов фронт подставит по умолчанию — длину не трогаем,
+	// если она уже не совпадала
+	if len(widths) > 0 && len(widths) < len(dstCols) {
+		for len(widths) < len(dstCols) {
+			widths = append(widths, json.RawMessage("150"))
+		}
+		b, _ := json.Marshal(widths)
+		doc["widths"] = b
+	}
+	if doc["columns"], err = json.Marshal(dstCols); err != nil {
+		return false, err
+	}
+	if doc["rows"], err = json.Marshal(dstRows); err != nil {
+		return false, err
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return false, err
+	}
+	if len(out) > MaxManagerReportBytes {
+		return false, ErrReportTooLarge
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE manager_reports SET content = $3, updated_at = NOW() WHERE id = $1 AND user_id = $2`, id, userID, out); err != nil {
+		return false, fmt.Errorf("append rows: update: %w", err)
+	}
+	return true, tx.Commit()
+}

@@ -633,6 +633,7 @@ func SetupRoutes(
 			reportTables.GET("/my/:id", managerReportHandler.GetMy)
 			reportTables.GET("/my/:id/export", managerReportHandler.ExportMy)
 			reportTables.PUT("/my/:id", managerReportHandler.SaveMy)
+			reportTables.POST("/my/:id/append-rows", managerReportHandler.AppendRowsMy)
 			reportTables.DELETE("/my/:id", managerReportHandler.DeleteMy)
 			reportTables.POST("/my/:id/restore", managerReportHandler.RestoreMy)
 			reportTables.DELETE("/my/:id/purge", managerReportHandler.PurgeMy)

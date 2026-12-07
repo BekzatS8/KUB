@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"turcompany/internal/authz"
 	"turcompany/internal/models"
+	"turcompany/internal/repositories"
 	"turcompany/internal/services"
 )
 
@@ -150,9 +152,40 @@ func (h *BranchHandler) Delete(c *gin.Context) {
 		badRequest(c, "Invalid branch ID")
 		return
 	}
-	if err := h.branchService.DeleteBranch(id); err != nil {
-		internalError(c, "Failed to delete branch")
+	if _, err := h.branchService.GetBranchByID(id); err != nil {
+		notFound(c, NotFoundCode, "Филиал не найден")
 		return
 	}
+	// ?move_to=ID — перенести всё привязанное к филиалу в другой филиал и
+	// удалить. Без него филиал с данными не удаляется: в ответе 409 —
+	// что именно к нему привязано.
+	var target *int
+	if raw := c.Query("move_to"); raw != "" {
+		t, err := strconv.Atoi(raw)
+		if err != nil || t <= 0 || t == id {
+			badRequest(c, "Выберите другой филиал, куда перенести данные")
+			return
+		}
+		if _, err := h.branchService.GetBranchByID(t); err != nil {
+			badRequest(c, "Филиал, куда переносить данные, не найден")
+			return
+		}
+		target = &t
+	}
+	if err := h.branchService.DeleteBranchMovingTo(id, target); err != nil {
+		if errors.Is(err, repositories.ErrBranchInUse) {
+			usage, _ := h.branchService.BranchUsage(id)
+			c.JSON(http.StatusConflict, gin.H{
+				"error_code": ConflictCode,
+				"message":    "К филиалу привязаны данные — выберите филиал, куда их перенести",
+				"usage":      usage,
+			})
+			return
+		}
+		log.Printf("[branches][delete][err] id=%d move_to=%v: %v", id, target, err)
+		internalError(c, "Не удалось удалить филиал")
+		return
+	}
+	log.Printf("[branches][delete] id=%d move_to=%v", id, target)
 	c.JSON(http.StatusOK, gin.H{"message": "Branch deleted"})
 }

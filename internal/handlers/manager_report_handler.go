@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -204,6 +205,51 @@ func (h *ManagerReportHandler) SaveMy(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+type appendRowsRequest struct {
+	Columns []string   `json:"columns"`
+	Rows    [][]string `json:"rows"`
+}
+
+// AppendRowsMy — POST /reports/table/my/:id/append-rows: дописать строки в
+// конец своего листа (перенос/копирование выделенных строк на другой лист,
+// например «Отмена»). Столбцы сопоставляются по названию.
+func (h *ManagerReportHandler) AppendRowsMy(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	reportID, ok := parseReportID(c)
+	if !ok {
+		return
+	}
+	var req appendRowsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		badRequest(c, "Invalid payload")
+		return
+	}
+	if len(req.Rows) == 0 {
+		badRequest(c, "Не выбраны строки")
+		return
+	}
+	if len(req.Rows) > 5000 || len(req.Columns) > 200 {
+		badRequest(c, "Слишком много строк за раз")
+		return
+	}
+	updated, err := h.repo.AppendRows(c.Request.Context(), reportID, userID, req.Columns, req.Rows)
+	switch {
+	case errors.Is(err, repositories.ErrReportNotTable):
+		badRequest(c, "Этот лист — блокнот, строки можно переносить только в таблицу")
+		return
+	case errors.Is(err, repositories.ErrReportTooLarge):
+		badRequest(c, "Лист получится слишком большим — перенесите строки в другой лист")
+		return
+	case err != nil:
+		internalError(c, "Failed to append rows")
+		return
+	case !updated:
+		notFound(c, NotFoundCode, "Отчёт не найден")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "appended": len(req.Rows)})
 }
 
 // DeleteMy — DELETE /reports/table/my/:id: удалить свой отчёт.

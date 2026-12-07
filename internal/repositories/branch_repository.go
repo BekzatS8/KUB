@@ -2,6 +2,9 @@ package repositories
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
+
 	"turcompany/internal/models"
 )
 
@@ -11,6 +14,36 @@ type BranchRepository interface {
 	List() ([]*models.Branch, error)
 	Update(branch *models.Branch) error
 	Delete(id int) error
+	Usage(id int) ([]BranchUsage, error)
+	DeleteMovingTo(id int, targetID *int) error
+}
+
+// BranchUsage — сколько записей привязано к филиалу (для удаления).
+type BranchUsage struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
+}
+
+// ErrBranchInUse — к филиалу привязаны записи, а куда их перенести, не указано.
+var ErrBranchInUse = errors.New("branch in use")
+
+// branchRefTables — таблицы со ссылкой на филиал, которые при удалении
+// переносятся в выбранный филиал. Ссылки с каскадным удалением
+// (wazzup_channel_branches, drive_shares) база уберёт сама.
+var branchRefTables = []struct{ table, label string }{
+	{"users", "сотрудники"},
+	{"leads", "лиды"},
+	{"deals", "сделки"},
+	{"clients", "клиенты"},
+	{"documents", "документы"},
+	{"tasks", "задачи"},
+	{"chats", "чаты"},
+	{"wazzup_channels", "каналы мессенджеров"},
+	{"funnels", "воронки"},
+	{"telephony_calls", "звонки"},
+	{"calendar_events", "события календаря"},
+	{"employees", "кадровые карточки"},
 }
 
 type branchRepository struct{ db *sql.DB }
@@ -91,4 +124,69 @@ func (r *branchRepository) Update(branch *models.Branch) error {
 func (r *branchRepository) Delete(id int) error {
 	_, err := r.db.Exec(`DELETE FROM branches WHERE id=$1`, id)
 	return err
+}
+
+// Usage — что привязано к филиалу (только ненулевые строки).
+func (r *branchRepository) Usage(id int) ([]BranchUsage, error) {
+	out := []BranchUsage{}
+	for _, t := range branchRefTables {
+		var n int
+		// имя таблицы — из фиксированного списка выше
+		if err := r.db.QueryRow(fmt.Sprintf(`SELECT count(*) FROM %s WHERE branch_id = $1`, t.table), id).Scan(&n); err != nil {
+			return nil, fmt.Errorf("branch usage %s: %w", t.table, err)
+		}
+		if n > 0 {
+			out = append(out, BranchUsage{Key: t.table, Label: t.label, Count: n})
+		}
+	}
+	return out, nil
+}
+
+// DeleteMovingTo удаляет филиал. Если к нему что-то привязано, всё
+// переносится в targetID (одной транзакцией); без targetID — ErrBranchInUse
+// (замечание 07.12.2026: филиалы с данными не удалялись, а админ видел
+// только «ошибку»).
+func (r *branchRepository) DeleteMovingTo(id int, targetID *int) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SELECT id FROM branches WHERE id = $1 FOR UPDATE`, id); err != nil {
+		return err
+	}
+	for _, t := range branchRefTables {
+		if targetID == nil {
+			var exists bool
+			if err := tx.QueryRow(fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE branch_id = $1)`, t.table), id).Scan(&exists); err != nil {
+				return fmt.Errorf("branch usage %s: %w", t.table, err)
+			}
+			if exists {
+				return ErrBranchInUse
+			}
+			continue
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE %s SET branch_id = $2 WHERE branch_id = $1`, t.table), id, *targetID); err != nil {
+			return fmt.Errorf("move %s to branch %d: %w", t.table, *targetID, err)
+		}
+	}
+	if targetID != nil {
+		// дополнительный филиал канала: если у канала уже есть целевой
+		// филиал, дубль уберёт каскад; иначе связь переезжает
+		if _, err := tx.Exec(`
+			UPDATE wazzup_channel_branches cb SET branch_id = $2
+			WHERE cb.branch_id = $1
+			  AND NOT EXISTS (SELECT 1 FROM wazzup_channel_branches x WHERE x.channel_id = cb.channel_id AND x.branch_id = $2)
+			  AND NOT EXISTS (SELECT 1 FROM wazzup_channels w WHERE w.id = cb.channel_id AND w.branch_id = $2)`, id, *targetID); err != nil {
+			return fmt.Errorf("move channel branches: %w", err)
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM branches WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
 }

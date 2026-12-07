@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"turcompany/internal/authz"
 	"turcompany/internal/models"
+	"turcompany/internal/repositories"
 )
 
 type stubBranchService struct {
@@ -39,6 +40,8 @@ func (s *stubBranchService) UpdateBranch(branch *models.Branch) error {
 	return nil
 }
 func (s *stubBranchService) DeleteBranch(id int) error { s.deletedID = id; return nil }
+func (s *stubBranchService) BranchUsage(id int) ([]repositories.BranchUsage, error) { return nil, nil }
+func (s *stubBranchService) DeleteBranchMovingTo(id int, targetID *int) error { s.deletedID = id; return nil }
 
 func TestBranchCRUDPermissions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
