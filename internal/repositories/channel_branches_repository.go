@@ -14,14 +14,19 @@ import (
 // leadSharedBranchCond — условие «лид виден филиалу $n через свой канал
 // мессенджера»: чат лида пришёл с канала, у которого этот филиал основной или
 // дополнительный. alias — псевдоним таблицы leads.
+//
+// Только пока лид ничей: взятый лид принадлежит филиалу сотрудника. Раньше
+// лид общего канала, который взял сотрудник Шымкента, продолжал показываться
+// и в списке Алматы (замечание 04.12.2026) — так же, как подпись «Общий: …»
+// на карточке, правило действует лишь до взятия.
 func leadSharedBranchCond(alias string, n int) string {
-	return fmt.Sprintf(`EXISTS (
+	return fmt.Sprintf(`(%s.owner_id IS NULL AND EXISTS (
 		SELECT 1 FROM chats sbc
 		JOIN wazzup_channels sbw ON sbw.external_channel_id = sbc.external_channel_id
 		LEFT JOIN wazzup_channel_branches sbb ON sbb.channel_id = sbw.id
 		WHERE sbc.lead_ref_id = %s.id
 		  AND (sbw.branch_id = $%d OR sbb.branch_id = $%d)
-	)`, alias, n, n)
+	))`, alias, alias, n, n)
 }
 
 // ChannelBranchesRepository — дополнительные филиалы каналов.
