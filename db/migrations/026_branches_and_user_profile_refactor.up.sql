@@ -12,13 +12,19 @@ CREATE TABLE IF NOT EXISTS branches (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Стартовые филиалы — только в пустую базу. Миграции прогоняются при каждой
+-- выкладке, и раньше удалённый админом «Branch 5» создавался заново
+-- (замечание 07.12.2026: «филиалы не удаляются»).
 INSERT INTO branches (name, code, is_active)
-VALUES
+SELECT v.name, v.code, v.is_active
+FROM (VALUES
     ('Branch 1', 'BRANCH_1', TRUE),
     ('Branch 2', 'BRANCH_2', TRUE),
     ('Branch 3', 'BRANCH_3', TRUE),
     ('Branch 4', 'BRANCH_4', TRUE),
     ('Branch 5', 'BRANCH_5', TRUE)
+) AS v(name, code, is_active)
+WHERE NOT EXISTS (SELECT 1 FROM branches)
 ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE users
