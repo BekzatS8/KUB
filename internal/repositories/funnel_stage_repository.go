@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -306,15 +307,37 @@ func boardQueryID(q string) int {
 		return 0
 	}
 	id, err := strconv.Atoi(q)
-	if err != nil || id <= 0 {
+	// Длинные числа — это телефоны, а не номер карточки: id — integer, и
+	// сравнение с 77001234567 роняло всю доску с 500 (08.12.2026).
+	if err != nil || id <= 0 || id > math.MaxInt32 {
 		return 0
 	}
 	return id
 }
 
+// boardQueryPhoneDigits — последние 10 цифр, если запрос похож на телефон
+// (7+ цифр): «8 777 123 45 67» находит карточку с «+7 (777) 123-45-67».
+func boardQueryPhoneDigits(q string) string {
+	var b strings.Builder
+	for _, r := range q {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	d := b.String()
+	if len(d) < 7 {
+		return ""
+	}
+	if len(d) > 10 {
+		d = d[len(d)-10:]
+	}
+	return d
+}
+
 // boardSearchCondition собирает условие поиска: текстовые поля плюс точное
-// совпадение по номеру карточки, когда запрос похож на номер.
-func boardSearchCondition(query string, args *[]any, textColumns []string, idColumn string) string {
+// совпадение по номеру карточки, когда запрос похож на номер, и по цифрам
+// телефона в phoneColumns, когда запрос похож на телефон.
+func boardSearchCondition(query string, args *[]any, textColumns []string, idColumn string, phoneColumns ...string) string {
 	like := normalizedBoardQuery(query)
 	if like == "" {
 		return ""
@@ -328,6 +351,12 @@ func boardSearchCondition(query string, args *[]any, textColumns []string, idCol
 	if id := boardQueryID(query); id > 0 {
 		*args = append(*args, id)
 		parts = append(parts, fmt.Sprintf("%s = $%d", idColumn, len(*args)))
+	}
+	if digits := boardQueryPhoneDigits(query); digits != "" && len(phoneColumns) > 0 {
+		*args = append(*args, "%"+digits+"%")
+		for _, col := range phoneColumns {
+			parts = append(parts, fmt.Sprintf("regexp_replace(%s, '\\D', '', 'g') LIKE $%d", col, len(*args)))
+		}
 	}
 	return "(" + strings.Join(parts, " OR ") + ")"
 }
@@ -366,7 +395,7 @@ func (r *FunnelStageRepository) ListBoardDeals(funnelID int, branchID, departmen
 	if cond := boardSearchCondition(filter.Query, &args, []string{
 		"LOWER(COALESCE(NULLIF(c.display_name, ''), c.name, ''))",
 		"LOWER(COALESCE(c.primary_phone, c.phone, ''))",
-	}, "d.id"); cond != "" {
+	}, "d.id", "COALESCE(c.primary_phone, c.phone, '')"); cond != "" {
 		where = append(where, cond)
 	}
 
@@ -463,7 +492,7 @@ func (r *FunnelStageRepository) ListBoardLeads(funnelID int, branchID, departmen
 		"LOWER(COALESCE(l.title, ''))",
 		"LOWER(COALESCE(l.phone, ''))",
 		"LOWER(COALESCE(l.description, ''))",
-	}, "l.id"); cond != "" {
+	}, "l.id", "COALESCE(l.phone, '')"); cond != "" {
 		where = append(where, cond)
 	}
 
