@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -137,6 +138,9 @@ func (r *userRepository) ApplyUserPatch(userID int, patch *models.UserApprovalUp
 }
 
 func (r *userRepository) Delete(id int) error {
+	if _, err := r.DB.Exec(`UPDATE user_refresh_tokens SET revoked=TRUE WHERE user_id=$1`, id); err != nil {
+		return err
+	}
 	const q = `
 		UPDATE users
 		SET is_active=FALSE,
@@ -156,6 +160,9 @@ func (r *userRepository) Delete(id int) error {
 }
 
 func (r *userRepository) UpdatePassword(userID int, passwordHash string) error {
+	if _, err := r.DB.Exec(`UPDATE user_refresh_tokens SET revoked=TRUE WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
 	_, err := r.DB.Exec(`UPDATE users SET password_hash=$1, refresh_token=NULL, refresh_expires_at=NULL, refresh_revoked=TRUE WHERE id=$2`, passwordHash, userID)
 	return err
 }
@@ -368,51 +375,163 @@ func (r *userRepository) DeleteAvatar(userID int) error {
 	return err
 }
 
+// refreshGrace — сколько уже обменянный refresh-токен ещё принимается. Две
+// вкладки одного браузера продлевают сессию в одну и ту же секунду одним и тем
+// же токеном; без запаса вторая получала 401 и выкидывала сотрудника на экран
+// входа во всех вкладках (жалоба визового отдела 08.12.2026).
+const refreshGrace = `INTERVAL '2 minutes'`
+
+// UpdateRefresh заводит новую сессию входа. Сессии других устройств остаются:
+// вход с телефона больше не выкидывает сотрудника на компьютере.
 func (r *userRepository) UpdateRefresh(userID int, token string, expiresAt time.Time) error {
 	stored := hashRefreshToken(token)
 	if stored == "" {
-		stored = strings.TrimSpace(token)
+		return errors.New("empty refresh token")
 	}
-	_, err := r.DB.Exec(`UPDATE users SET refresh_token=$1, refresh_expires_at=$2, refresh_revoked=FALSE WHERE id=$3`, stored, expiresAt, userID)
+	tx, err := r.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := cleanupRefreshTx(tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`, userID, stored, expiresAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE users SET refresh_revoked=FALSE WHERE id=$1`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// cleanupRefreshTx убирает протухшие, отозванные и давно обменянные сессии.
+func cleanupRefreshTx(tx *sql.Tx, userID int) error {
+	_, err := tx.Exec(`
+		DELETE FROM user_refresh_tokens
+		WHERE user_id=$1
+		  AND (expires_at < NOW() OR revoked OR rotated_at < NOW() - INTERVAL '1 day')
+	`, userID)
 	return err
 }
 
 func (r *userRepository) RotateRefresh(oldToken, newToken string, newExpiresAt time.Time) (*models.User, error) {
 	newStored := hashRefreshToken(newToken)
-	if newStored == "" {
-		newStored = strings.TrimSpace(newToken)
-	}
-	oldRaw := strings.TrimSpace(oldToken)
 	oldHashed := hashRefreshToken(oldToken)
-	const q = `
-		UPDATE users
-		SET refresh_token=$1, refresh_expires_at=$2, refresh_revoked=FALSE
-		WHERE (refresh_token=$3 OR refresh_token=$4)
-		  AND COALESCE(is_active, TRUE) = TRUE
-		  AND refresh_revoked = FALSE
-		RETURNING
-			id, company_name, bin_iin, first_name, last_name, middle_name, position,
-			email, password_hash, role_id, branch_id, department_id, is_active,
-			refresh_token, refresh_expires_at, refresh_revoked,
-			phone, internal_phone, address, extra_info, avatar_url, avatar_path, avatar_original_path,
-			avatar_crop_x, avatar_crop_y, avatar_crop_scale, avatar_crop_size,
-			is_verified, verified_at, updated_at,
-			COALESCE(telegram_chat_id,0), COALESCE(notify_tasks_telegram,TRUE)
-	`
-	u, d := &models.User{}, &userDBFields{}
-	if err := r.DB.QueryRow(q, newStored, newExpiresAt, oldRaw, oldHashed).Scan(d.dest(u)...); err != nil {
+	if newStored == "" || oldHashed == "" {
+		return nil, sql.ErrNoRows
+	}
+	tx, err := r.DB.Begin()
+	if err != nil {
 		return nil, err
 	}
-	d.apply(u)
+	defer tx.Rollback()
+
+	var userID int
+	err = tx.QueryRow(`
+		UPDATE user_refresh_tokens
+		SET rotated_at = COALESCE(rotated_at, NOW())
+		WHERE token_hash=$1
+		  AND NOT revoked
+		  AND expires_at > NOW()
+		  AND (rotated_at IS NULL OR rotated_at > NOW() - `+refreshGrace+`)
+		RETURNING user_id
+	`, oldHashed).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Токен, выданный до 08.12.2026, лежит в users. Переносим его в
+		// user_refresh_tokens уже обменянным, чтобы соседняя вкладка с тем же
+		// токеном тоже прошла в пределах запаса.
+		var exp time.Time
+		err = tx.QueryRow(`
+			UPDATE users
+			SET refresh_token=NULL
+			WHERE (refresh_token=$1 OR refresh_token=$2)
+			  AND COALESCE(is_active, TRUE) = TRUE
+			  AND refresh_revoked = FALSE
+			  AND refresh_expires_at > NOW()
+			RETURNING id, refresh_expires_at
+		`, strings.TrimSpace(oldToken), oldHashed).Scan(&userID, &exp)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at, rotated_at)
+			VALUES ($1, $2, $3, NOW())
+			ON CONFLICT (token_hash) DO NOTHING
+		`, userID, oldHashed, exp); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+
+	if err := cleanupRefreshTx(tx, userID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`, userID, newStored, newExpiresAt); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	u, err := r.GetByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	u.RefreshToken = nil
+	exp := newExpiresAt
+	u.RefreshExpiresAt = &exp
+	u.RefreshRevoked = false
 	return u, nil
 }
 
+// ClearRefresh гасит все сессии сотрудника на всех устройствах.
 func (r *userRepository) ClearRefresh(userID int) error {
+	if _, err := r.DB.Exec(`UPDATE user_refresh_tokens SET revoked=TRUE WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
 	_, err := r.DB.Exec(`UPDATE users SET refresh_token=NULL, refresh_expires_at=NULL, refresh_revoked=TRUE WHERE id=$1`, userID)
 	return err
 }
 
 func (r *userRepository) GetByRefreshToken(token string) (*models.User, error) {
+	hashed := hashRefreshToken(token)
+	if hashed == "" {
+		return nil, sql.ErrNoRows
+	}
+	var (
+		userID int
+		exp    time.Time
+	)
+	err := r.DB.QueryRow(`
+		SELECT t.user_id, t.expires_at
+		FROM user_refresh_tokens t
+		WHERE t.token_hash=$1
+		  AND NOT t.revoked
+		  AND (t.rotated_at IS NULL OR t.rotated_at > NOW() - `+refreshGrace+`)
+	`, hashed).Scan(&userID, &exp)
+	if err == nil {
+		u, err := r.GetByID(userID)
+		if err != nil {
+			return nil, err
+		}
+		if !u.IsActive {
+			return nil, sql.ErrNoRows
+		}
+		u.RefreshToken = nil
+		u.RefreshExpiresAt = &exp
+		u.RefreshRevoked = false
+		return u, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return r.getByLegacyRefreshToken(token)
+}
+
+// getByLegacyRefreshToken — токены, выданные до 08.12.2026 (один на сотрудника,
+// в users). Через 30 дней после выкладки их не останется.
+func (r *userRepository) getByLegacyRefreshToken(token string) (*models.User, error) {
 	normalized := strings.TrimSpace(token)
 	hashed := hashRefreshToken(token)
 	const q = `

@@ -59,3 +59,23 @@ func TestBoardSearchCondition_EmptyQueryProducesNoCondition(t *testing.T) {
 		t.Fatalf("empty query must not add args, got %#v", args)
 	}
 }
+
+func TestBoardSearchPhoneIsNotCardID(t *testing.T) {
+	if id := boardQueryID("77001234567"); id != 0 {
+		t.Fatalf("телефон принят за номер карточки: %d", id)
+	}
+	if id := boardQueryID("#42244"); id != 42244 {
+		t.Fatalf("номер карточки не распознан: %d", id)
+	}
+	if d := boardQueryPhoneDigits("8 (700) 123-45-67"); d != "7001234567" {
+		t.Fatalf("цифры телефона: %q", d)
+	}
+	if d := boardQueryPhoneDigits("42244"); d != "" {
+		t.Fatalf("короткий номер не телефон: %q", d)
+	}
+	var args []any
+	cond := boardSearchCondition("87001234567", &args, []string{"LOWER(l.title)"}, "l.id", "COALESCE(l.phone, '')")
+	if len(args) != 2 || !strings.Contains(cond, "regexp_replace(COALESCE(l.phone, ''), '\\D', '', 'g') LIKE $2") {
+		t.Fatalf("условие: %s, args=%v", cond, args)
+	}
+}

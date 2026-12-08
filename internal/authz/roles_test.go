@@ -174,7 +174,7 @@ func TestAllRolesHaveCanonicalDisplayNames(t *testing.T) {
 		RoleControl:     "Отдел контроля качества",
 		RoleManagement:  "Руководство",
 		RoleSystemAdmin: "Администратор",
-		RoleVisa:        "Визовый отдел",
+		RoleVisa:        "Отдел сопровождения",
 		RolePartner:     "Менеджер по партнёрам",
 		RoleHR:          "Отдел кадров",
 		RoleLegal:       "Офис-менеджер",
