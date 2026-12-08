@@ -94,9 +94,13 @@ func TestAllActiveRolesHaveAtLeastOnePermission(t *testing.T) {
 	}
 }
 
-// TestVisaHasNoDealsPermissions ensures visa dept cannot access sales deals.
-func TestVisaHasNoDealsPermissions(t *testing.T) {
-	for _, action := range []string{"deals.view", "deals.create", "deals.update", "deals.delete"} {
+// TestVisaDealsViewOnly — Отдел сопровождения видит сделки, но не создаёт,
+// не правит и не удаляет их (08.12.2026).
+func TestVisaDealsViewOnly(t *testing.T) {
+	if !HasPermission("visa", "deals.view") {
+		t.Error("visa must have deals.view")
+	}
+	for _, action := range []string{"deals.create", "deals.update", "deals.delete"} {
 		if HasPermission("visa", action) {
 			t.Errorf("visa must NOT have permission %q", action)
 		}

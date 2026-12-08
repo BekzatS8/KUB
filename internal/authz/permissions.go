@@ -93,11 +93,13 @@ var baseRolePermissions = map[string][]Permission{
 		"clients.view", "clients.create", "clients.update", "documents.view", "documents.create", "documents.send",
 		"tasks.view", "tasks.create", "tasks.update", "chat.view", "messenger.view", "telephony.view", "funnels.view", "approvals.create",
 	),
-	// visa: no deals.* (visa dept handles leads/documents/clients only, not sales deals)
+	// visa (Отдел сопровождения): сделки — только просмотр своего отдела и
+	// филиала, без создания и правки (решение Алима 08.12.2026: «Таблица» в
+	// «Лидах» у отдела была пустой, карточка сделки не открывалась).
 	// visa: documents.create добавлен (ТЗ 04.07.2026, п.2.1): у отдела свои
 	// документы/отчёты в scope 'visa'.
 	"visa": permissionsForScope(ScopeDepartment,
-		"feed.view", "leads.view", "leads.create", "leads.update", "clients.view", "clients.update",
+		"feed.view", "leads.view", "leads.create", "leads.update", "deals.view", "clients.view", "clients.update",
 		"documents.view", "documents.create", "documents.send",
 		"tasks.view", "tasks.create", "tasks.update", "chat.view", "messenger.view", "telephony.view", "funnels.view", "approvals.create",
 	),
