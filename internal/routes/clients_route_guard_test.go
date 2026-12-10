@@ -105,21 +105,15 @@ func TestClientsRouteGuard_ScopedWritersPass(t *testing.T) {
 	}
 }
 
-// TestClientsRouteGuard_NoCreateForVisaPartner: visa edits existing clients (via
-// admin approval) but may NOT create; partner is view-only (обратная связь
-// 20.07.2026) — ни POST, ни PUT.
+// TestClientsRouteGuard_NoCreateForVisaPartner: partner is view-only (обратная
+// связь 20.07.2026) — ни POST, ни PUT. Отдел сопровождения (visa) с 10.12.2026
+// клиентов добавляет сам, правит — через подтверждение администратора.
 func TestClientsRouteGuard_NoCreateForVisaPartner(t *testing.T) {
-	for _, role := range []struct {
-		id    int
-		label string
-	}{
-		{authz.RoleVisa, "visa"},
-		{authz.RolePartner, "partner"},
-	} {
-		r := buildClientsGuardRouter(role.id)
-		if code := clientsGuardStatus(r, http.MethodPost, "/clients"); code != http.StatusForbidden {
-			t.Errorf("%s POST /clients: want 403 (no create), got %d", role.label, code)
-		}
+	if code := clientsGuardStatus(buildClientsGuardRouter(authz.RolePartner), http.MethodPost, "/clients"); code != http.StatusForbidden {
+		t.Errorf("partner POST /clients: want 403 (no create), got %d", code)
+	}
+	if code := clientsGuardStatus(buildClientsGuardRouter(authz.RoleVisa), http.MethodPost, "/clients"); code != http.StatusOK {
+		t.Errorf("visa POST /clients: want 200 (create allowed since 10.12.2026), got %d", code)
 	}
 	// partner — только просмотр: редактирование тоже запрещено
 	r := buildClientsGuardRouter(authz.RolePartner)

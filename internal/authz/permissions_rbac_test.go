@@ -212,7 +212,7 @@ func TestManagementHasLeadsMoveButNoFunnelsManagement(t *testing.T) {
 //   - hr            : NO clients.view / create / update (no client access at all)
 //   - legal         : clients.view only (sees all; cannot create/update the record)
 //   - quality_control: clients.view only (read-only observer)
-//   - visa          : clients.view + update (edits in scope; no create)
+//   - visa          : clients.view + create + update (create с 10.12.2026)
 //   - partner       : clients.view + update (edits in scope; no create)
 //   - sales         : clients.view + create + update (own/scope create+edit)
 //   - management/admin: clients.view + create + update
@@ -222,7 +222,7 @@ func TestClientsRecordPermissions(t *testing.T) {
 		"hr":              {view: false, create: false, update: false},
 		"legal":           {view: true, create: false, update: false},
 		"quality_control": {view: true, create: false, update: false},
-		"visa":            {view: true, create: false, update: true},
+		"visa":            {view: true, create: true, update: true},
 		"sales":           {view: true, create: true, update: true},
 		"partner":         {view: true, create: false, update: false},
 		"management":      {view: true, create: true, update: true},

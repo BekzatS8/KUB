@@ -388,7 +388,9 @@ type dealListRepo interface {
 // DEALS mapping (preserves legacy branchScopeForRole semantics from deal_service.go):
 //
 //	admin / management                → All
-//	sales / visa / quality_control    → Branch(user.BranchID)
+//	sales                             → Branch(user.BranchID) + свой отдел
+//	visa                              → Branch(user.BranchID), все отделы
+//	quality_control                   → All
 //	partner / hr / legal / unknown    → Forbidden
 func resolveDealScope(userID, roleID int, userRepo repositories.UserRepository) (DataScope, error) {
 	switch roleID {
@@ -399,6 +401,12 @@ func resolveDealScope(userID, roleID int, userRepo repositories.UserRepository) 
 		branchID, deptID, err := resolveUserContext(userID, userRepo)
 		if err != nil {
 			return DataScope{Kind: ScopeKindForbidden}, err
+		}
+		// Отдел сопровождения ведёт клиентов после продажи: сделки оформляет
+		// отдел продаж, поэтому сопровождению нужны все сделки филиала, а не
+		// только своего отдела (замечание 10.12.2026: «Таблица» была пустой).
+		if roleID == authz.RoleVisa {
+			deptID = nil
 		}
 		return DataScope{Kind: ScopeKindBranch, BranchID: branchID, DepartmentID: deptID}, nil
 	default:

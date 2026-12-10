@@ -265,3 +265,27 @@ func TestDealMatchesScope_ForbiddenAlwaysFalse(t *testing.T) {
 		t.Errorf("Forbidden scope must never match a deal")
 	}
 }
+
+// TestResolveDealScope_VisaSeesWholeBranch — отдел сопровождения видит сделки
+// всех отделов своего филиала (их оформляет отдел продаж), продажи — только
+// своего отдела (замечание 10.12.2026).
+func TestResolveDealScope_VisaSeesWholeBranch(t *testing.T) {
+	branchID, deptID := 5, 2
+	userRepo := &docScopeUserRepoStub{user: &models.User{BranchID: &branchID, DepartmentID: &deptID}}
+	visa, err := resolveDealScope(100, authz.RoleVisa, userRepo)
+	if err != nil || visa.DepartmentID != nil {
+		t.Fatalf("visa: want branch scope without department, got %+v err=%v", visa, err)
+	}
+	other := 7
+	if !dealMatchesScope(visa, &models.Deals{BranchID: &branchID, DepartmentID: &other}) {
+		t.Fatal("visa must see a sales deal of its branch")
+	}
+	otherBranch := 9
+	if dealMatchesScope(visa, &models.Deals{BranchID: &otherBranch}) {
+		t.Fatal("visa must not see deals of another branch")
+	}
+	sales, err := resolveDealScope(100, authz.RoleSales, userRepo)
+	if err != nil || sales.DepartmentID == nil || *sales.DepartmentID != deptID {
+		t.Fatalf("sales: want own department, got %+v err=%v", sales, err)
+	}
+}

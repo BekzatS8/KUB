@@ -47,6 +47,27 @@ func mailID(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
+// mailAccountID — ящик из ?account_id= (0 — первый ящик сотрудника). У одного
+// сотрудника может быть несколько ящиков (10.12.2026).
+func mailAccountID(c *gin.Context) int {
+	id, _ := strconv.Atoi(c.Query("account_id"))
+	if id < 0 {
+		return 0
+	}
+	return id
+}
+
+// GET /mail/accounts — все ящики сотрудника.
+func (h *MailHandler) Accounts(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	list, err := h.svc.Accounts(c.Request.Context(), userID)
+	if err != nil {
+		writeMailError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
 // GET /mail/presets
 func (h *MailHandler) Presets(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": h.svc.Presets()})
@@ -55,7 +76,7 @@ func (h *MailHandler) Presets(c *gin.Context) {
 // GET /mail/account
 func (h *MailHandler) GetAccount(c *gin.Context) {
 	userID, _ := getUserAndRole(c)
-	acc, err := h.svc.Account(c.Request.Context(), userID)
+	acc, err := h.svc.Account(c.Request.Context(), userID, mailAccountID(c))
 	if err != nil {
 		writeMailError(c, err)
 		return
@@ -63,7 +84,8 @@ func (h *MailHandler) GetAccount(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"account": acc})
 }
 
-// PUT /mail/account — подключить или изменить ящик (с проверкой входа).
+// PUT /mail/account[?account_id=] — подключить новый ящик или изменить этот
+// (с проверкой входа).
 func (h *MailHandler) SaveAccount(c *gin.Context) {
 	userID, _ := getUserAndRole(c)
 	var in services.MailAccountInput
@@ -71,7 +93,7 @@ func (h *MailHandler) SaveAccount(c *gin.Context) {
 		badRequest(c, "Некорректные данные")
 		return
 	}
-	acc, err := h.svc.SaveAccount(c.Request.Context(), userID, in)
+	acc, err := h.svc.SaveAccount(c.Request.Context(), userID, mailAccountID(c), in)
 	if err != nil {
 		writeMailError(c, err)
 		return
@@ -90,7 +112,7 @@ func (h *MailHandler) UpdateSignature(c *gin.Context) {
 		badRequest(c, "Некорректные данные")
 		return
 	}
-	if err := h.svc.UpdateSignature(c.Request.Context(), userID, in.Signature, in.DisplayName); err != nil {
+	if err := h.svc.UpdateSignature(c.Request.Context(), userID, mailAccountID(c), in.Signature, in.DisplayName); err != nil {
 		writeMailError(c, err)
 		return
 	}
@@ -100,7 +122,7 @@ func (h *MailHandler) UpdateSignature(c *gin.Context) {
 // DELETE /mail/account — отключить ящик (на почтовом сервере ничего не удаляется).
 func (h *MailHandler) DeleteAccount(c *gin.Context) {
 	userID, _ := getUserAndRole(c)
-	if err := h.svc.DeleteAccount(c.Request.Context(), userID); err != nil {
+	if err := h.svc.DeleteAccount(c.Request.Context(), userID, mailAccountID(c)); err != nil {
 		writeMailError(c, err)
 		return
 	}
@@ -110,7 +132,7 @@ func (h *MailHandler) DeleteAccount(c *gin.Context) {
 // GET /mail/folders
 func (h *MailHandler) Folders(c *gin.Context) {
 	userID, _ := getUserAndRole(c)
-	fs, err := h.svc.Folders(c.Request.Context(), userID)
+	fs, err := h.svc.Folders(c.Request.Context(), userID, mailAccountID(c))
 	if err != nil {
 		writeMailError(c, err)
 		return
@@ -125,7 +147,7 @@ func (h *MailHandler) Sync(c *gin.Context) {
 		FolderID int `json:"folder_id"`
 	}
 	_ = c.ShouldBindJSON(&in)
-	if err := h.svc.Sync(c.Request.Context(), userID, in.FolderID); err != nil {
+	if err := h.svc.Sync(c.Request.Context(), userID, mailAccountID(c), in.FolderID); err != nil {
 		writeMailError(c, err)
 		return
 	}
@@ -142,7 +164,7 @@ func (h *MailHandler) Messages(c *gin.Context) {
 	}
 	page, _ := strconv.Atoi(c.Query("page"))
 	size, _ := strconv.Atoi(c.Query("size"))
-	res, err := h.svc.Messages(c.Request.Context(), userID, folderID, c.Query("q"), page, size)
+	res, err := h.svc.Messages(c.Request.Context(), userID, mailAccountID(c), folderID, c.Query("q"), page, size)
 	if err != nil {
 		writeMailError(c, err)
 		return
@@ -276,8 +298,9 @@ func (h *MailHandler) Send(c *gin.Context) {
 	}
 	in := services.MailSendInput{
 		To: c.PostForm("to"), Cc: c.PostForm("cc"), Bcc: c.PostForm("bcc"),
-		Subject: c.PostForm("subject"), Text: c.PostForm("text"),
+		Subject: c.PostForm("subject"), Text: c.PostForm("text"), HTML: c.PostForm("html"),
 	}
+	in.AccountID, _ = strconv.Atoi(c.PostForm("account_id"))
 	in.ReplyToID, _ = strconv.ParseInt(c.PostForm("reply_to"), 10, 64)
 	in.ForwardOfID, _ = strconv.ParseInt(c.PostForm("forward_of"), 10, 64)
 	if c.Request.MultipartForm != nil {

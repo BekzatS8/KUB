@@ -67,6 +67,7 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 		m := r.Group("/mail")
 		{
 			m.GET("/presets", h.Mail.Presets)
+			m.GET("/accounts", h.Mail.Accounts)
 			m.GET("/account", h.Mail.GetAccount)
 			m.PUT("/account", h.Mail.SaveAccount)
 			m.PATCH("/account", h.Mail.UpdateSignature)

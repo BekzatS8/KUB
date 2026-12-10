@@ -108,8 +108,64 @@ func scanMailAccount(s interface{ Scan(...any) error }) (*MailAccount, error) {
 	return &a, nil
 }
 
-func (r *MailRepository) AccountByUser(ctx context.Context, userID int) (*MailAccount, error) {
-	return scanMailAccount(r.db.QueryRowContext(ctx, `SELECT `+mailAccountCols+` FROM mail_accounts WHERE user_id = $1`, userID))
+// AccountByUser — ящик сотрудника: accountID > 0 — этот ящик (только свой),
+// 0 — первый подключённый (у сотрудника их может быть несколько, 10.12.2026).
+func (r *MailRepository) AccountByUser(ctx context.Context, userID, accountID int) (*MailAccount, error) {
+	if accountID > 0 {
+		return scanMailAccount(r.db.QueryRowContext(ctx, `SELECT `+mailAccountCols+` FROM mail_accounts WHERE user_id = $1 AND id = $2`, userID, accountID))
+	}
+	return scanMailAccount(r.db.QueryRowContext(ctx, `SELECT `+mailAccountCols+` FROM mail_accounts WHERE user_id = $1 ORDER BY id LIMIT 1`, userID))
+}
+
+// AccountsByUser — все ящики сотрудника в порядке подключения.
+func (r *MailRepository) AccountsByUser(ctx context.Context, userID int) ([]*MailAccount, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+mailAccountCols+` FROM mail_accounts WHERE user_id = $1 ORDER BY id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*MailAccount
+	for rows.Next() {
+		a, err := scanMailAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// InboxUnreadByAccount — непрочитанные во «Входящих» каждого ящика сотрудника.
+func (r *MailRepository) InboxUnreadByAccount(ctx context.Context, userID int) (map[int]int, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT a.id, COALESCE(SUM(f.unread), 0) FROM mail_accounts a
+		LEFT JOIN mail_folders f ON f.account_id = a.id AND f.role = 'inbox'
+		WHERE a.user_id = $1 GROUP BY a.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]int{}
+	for rows.Next() {
+		var id, n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// MessageAccount — ящик, в котором лежит письмо; только среди ящиков сотрудника.
+func (r *MailRepository) MessageAccount(ctx context.Context, userID int, id int64) (int, error) {
+	var accountID int
+	err := r.db.QueryRowContext(ctx, `
+		SELECT m.account_id FROM mail_messages m JOIN mail_accounts a ON a.id = m.account_id
+		WHERE m.id = $2 AND a.user_id = $1`, userID, id).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrMailNotFound
+	}
+	return accountID, err
 }
 
 // ListAccounts — все ящики (для фоновой проверки почты).
@@ -130,36 +186,45 @@ func (r *MailRepository) ListAccounts(ctx context.Context) ([]*MailAccount, erro
 	return out, rows.Err()
 }
 
-// SaveAccount создаёт или заменяет ящик сотрудника. Если сменился адрес или
-// сервер — старый кэш писем удаляется.
+// SaveAccount добавляет ящик (a.ID == 0) или заменяет настройки своего ящика
+// a.ID. Если сменился адрес или сервер — старый кэш писем удаляется.
 func (r *MailRepository) SaveAccount(ctx context.Context, a *MailAccount) (*MailAccount, error) {
+	if a.ID == 0 {
+		return scanMailAccount(r.db.QueryRowContext(ctx, `
+			INSERT INTO mail_accounts (user_id, email, display_name, username, password_enc,
+				imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, signature, status, last_error)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'ok','')
+			RETURNING `+mailAccountCols,
+			a.UserID, a.Email, a.DisplayName, a.Username, a.PasswordEnc,
+			a.IMAP.Host, a.IMAP.Port, a.IMAP.Security, a.SMTP.Host, a.SMTP.Port, a.SMTP.Security, a.Signature))
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var oldEmail, oldHost string
-	err = tx.QueryRowContext(ctx, `SELECT email, imap_host FROM mail_accounts WHERE user_id = $1 FOR UPDATE`, a.UserID).Scan(&oldEmail, &oldHost)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	err = tx.QueryRowContext(ctx, `SELECT email, imap_host FROM mail_accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`, a.ID, a.UserID).Scan(&oldEmail, &oldHost)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrMailNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err == nil && (!strings.EqualFold(oldEmail, a.Email) || !strings.EqualFold(oldHost, a.IMAP.Host)) {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM mail_folders WHERE account_id = (SELECT id FROM mail_accounts WHERE user_id = $1)`, a.UserID); err != nil {
+	if !strings.EqualFold(oldEmail, a.Email) || !strings.EqualFold(oldHost, a.IMAP.Host) {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mail_folders WHERE account_id = $1`, a.ID); err != nil {
 			return nil, err
 		}
 	}
 	row := tx.QueryRowContext(ctx, `
-		INSERT INTO mail_accounts (user_id, email, display_name, username, password_enc,
-			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, signature, status, last_error)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'ok','')
-		ON CONFLICT (user_id) DO UPDATE SET
-			email = EXCLUDED.email, display_name = EXCLUDED.display_name, username = EXCLUDED.username,
-			password_enc = EXCLUDED.password_enc,
-			imap_host = EXCLUDED.imap_host, imap_port = EXCLUDED.imap_port, imap_security = EXCLUDED.imap_security,
-			smtp_host = EXCLUDED.smtp_host, smtp_port = EXCLUDED.smtp_port, smtp_security = EXCLUDED.smtp_security,
-			signature = EXCLUDED.signature, status = 'ok', last_error = '', updated_at = NOW()
+		UPDATE mail_accounts SET
+			email = $3, display_name = $4, username = $5, password_enc = $6,
+			imap_host = $7, imap_port = $8, imap_security = $9,
+			smtp_host = $10, smtp_port = $11, smtp_security = $12,
+			signature = $13, status = 'ok', last_error = '', updated_at = NOW()
+		WHERE id = $1 AND user_id = $2
 		RETURNING `+mailAccountCols,
-		a.UserID, a.Email, a.DisplayName, a.Username, a.PasswordEnc,
+		a.ID, a.UserID, a.Email, a.DisplayName, a.Username, a.PasswordEnc,
 		a.IMAP.Host, a.IMAP.Port, a.IMAP.Security, a.SMTP.Host, a.SMTP.Port, a.SMTP.Security, a.Signature)
 	saved, err := scanMailAccount(row)
 	if err != nil {
@@ -168,9 +233,9 @@ func (r *MailRepository) SaveAccount(ctx context.Context, a *MailAccount) (*Mail
 	return saved, tx.Commit()
 }
 
-// UpdateSignature — только подпись (без проверки ящика).
-func (r *MailRepository) UpdateSignature(ctx context.Context, userID int, signature, displayName string) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE mail_accounts SET signature = $2, display_name = $3, updated_at = NOW() WHERE user_id = $1`, userID, signature, displayName)
+// UpdateSignature — только подпись и имя отправителя (без проверки ящика).
+func (r *MailRepository) UpdateSignature(ctx context.Context, userID, accountID int, signature, displayName string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE mail_accounts SET signature = $3, display_name = $4, updated_at = NOW() WHERE user_id = $1 AND id = $2`, userID, accountID, signature, displayName)
 	if err != nil {
 		return err
 	}
@@ -180,8 +245,8 @@ func (r *MailRepository) UpdateSignature(ctx context.Context, userID int, signat
 	return nil
 }
 
-func (r *MailRepository) DeleteAccount(ctx context.Context, userID int) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM mail_accounts WHERE user_id = $1`, userID)
+func (r *MailRepository) DeleteAccount(ctx context.Context, userID, accountID int) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM mail_accounts WHERE user_id = $1 AND id = $2`, userID, accountID)
 	return err
 }
 

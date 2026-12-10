@@ -60,6 +60,7 @@ const (
 
 // MailAccountView — ящик для интерфейса (без пароля).
 type MailAccountView struct {
+	ID          int               `json:"id"`
 	Email       string            `json:"email"`
 	DisplayName string            `json:"display_name"`
 	Username    string            `json:"username"`
@@ -69,7 +70,11 @@ type MailAccountView struct {
 	Status      string            `json:"status"`
 	LastError   string            `json:"last_error"`
 	LastSyncAt  *time.Time        `json:"last_sync_at"`
+	Unread      int               `json:"unread"` // непрочитанные во «Входящих» (в списке ящиков)
 }
+
+// mailMaxAccounts — сколько ящиков может подключить один сотрудник.
+const mailMaxAccounts = 10
 
 // MailAccountInput — данные формы подключения.
 type MailAccountInput struct {
@@ -84,20 +89,25 @@ type MailAccountInput struct {
 
 // MailSendInput — письмо из формы «Написать».
 type MailSendInput struct {
+	AccountID   int // с какого ящика (0 — первый)
 	To, Cc, Bcc string
 	Subject     string
 	Text        string
+	HTML        string // текст с оформлением из редактора (10.12.2026); пусто — только Text
 	ReplyToID   int64 // ответ на письмо
 	ForwardOfID int64 // пересылка письма (с его вложениями)
 	Attachments []mailclient.OutAttachment
 }
 
 type mailStore interface {
-	AccountByUser(ctx context.Context, userID int) (*repositories.MailAccount, error)
+	AccountByUser(ctx context.Context, userID, accountID int) (*repositories.MailAccount, error)
+	AccountsByUser(ctx context.Context, userID int) ([]*repositories.MailAccount, error)
+	InboxUnreadByAccount(ctx context.Context, userID int) (map[int]int, error)
+	MessageAccount(ctx context.Context, userID int, id int64) (int, error)
 	ListAccounts(ctx context.Context) ([]*repositories.MailAccount, error)
 	SaveAccount(ctx context.Context, a *repositories.MailAccount) (*repositories.MailAccount, error)
-	UpdateSignature(ctx context.Context, userID int, signature, displayName string) error
-	DeleteAccount(ctx context.Context, userID int) error
+	UpdateSignature(ctx context.Context, userID, accountID int, signature, displayName string) error
+	DeleteAccount(ctx context.Context, userID, accountID int) error
 	SetAccountStatus(ctx context.Context, id int, status, lastErr string, synced bool) error
 	ListFolders(ctx context.Context, accountID int) ([]*repositories.MailFolder, error)
 	Folder(ctx context.Context, accountID, folderID int) (*repositories.MailFolder, error)
@@ -137,13 +147,32 @@ func (s *MailService) lock(accountID int) func() {
 func (s *MailService) Presets() []MailPreset { return mailPresets }
 
 func viewOf(a *repositories.MailAccount) *MailAccountView {
-	return &MailAccountView{Email: a.Email, DisplayName: a.DisplayName, Username: a.Username, IMAP: a.IMAP, SMTP: a.SMTP,
+	return &MailAccountView{ID: a.ID, Email: a.Email, DisplayName: a.DisplayName, Username: a.Username, IMAP: a.IMAP, SMTP: a.SMTP,
 		Signature: a.Signature, Status: a.Status, LastError: a.LastError, LastSyncAt: a.LastSyncAt}
 }
 
-// Account — ящик сотрудника; nil — не подключён.
-func (s *MailService) Account(ctx context.Context, userID int) (*MailAccountView, error) {
-	a, err := s.repo.AccountByUser(ctx, userID)
+// Accounts — все ящики сотрудника (у одного может быть несколько, 10.12.2026).
+func (s *MailService) Accounts(ctx context.Context, userID int) ([]*MailAccountView, error) {
+	list, err := s.repo.AccountsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	unread, err := s.repo.InboxUnreadByAccount(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*MailAccountView, 0, len(list))
+	for _, a := range list {
+		v := viewOf(a)
+		v.Unread = unread[a.ID]
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// Account — ящик сотрудника (accountID 0 — первый); nil — не подключён.
+func (s *MailService) Account(ctx context.Context, userID, accountID int) (*MailAccountView, error) {
+	a, err := s.repo.AccountByUser(ctx, userID, accountID)
 	if errors.Is(err, repositories.ErrMailNotFound) {
 		return nil, nil
 	}
@@ -153,8 +182,8 @@ func (s *MailService) Account(ctx context.Context, userID int) (*MailAccountView
 	return viewOf(a), nil
 }
 
-func (s *MailService) account(ctx context.Context, userID int) (*repositories.MailAccount, error) {
-	a, err := s.repo.AccountByUser(ctx, userID)
+func (s *MailService) account(ctx context.Context, userID, accountID int) (*repositories.MailAccount, error) {
+	a, err := s.repo.AccountByUser(ctx, userID, accountID)
 	if errors.Is(err, repositories.ErrMailNotFound) {
 		return nil, ErrNotFound
 	}
@@ -206,8 +235,10 @@ func describeConnErr(err error, what string) string {
 	}
 }
 
-// SaveAccount проверяет вход (чтение и отправка) и сохраняет ящик.
-func (s *MailService) SaveAccount(ctx context.Context, userID int, in MailAccountInput) (*MailAccountView, error) {
+// SaveAccount проверяет вход (чтение и отправка) и сохраняет ящик:
+// accountID > 0 — меняет настройки этого ящика, 0 — подключает новый (если
+// ящик с таким адресом уже есть — обновляет его).
+func (s *MailService) SaveAccount(ctx context.Context, userID, accountID int, in MailAccountInput) (*MailAccountView, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, "@") {
 		return nil, mailErr("Укажите адрес почты")
@@ -220,9 +251,31 @@ func (s *MailService) SaveAccount(ctx context.Context, userID int, in MailAccoun
 	if err != nil {
 		return nil, err
 	}
-	existing, err := s.repo.AccountByUser(ctx, userID)
-	if err != nil && !errors.Is(err, repositories.ErrMailNotFound) {
-		return nil, err
+	var existing *repositories.MailAccount
+	if accountID > 0 {
+		if existing, err = s.account(ctx, userID, accountID); err != nil {
+			return nil, err
+		}
+	} else {
+		list, err := s.repo.AccountsByUser(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range list {
+			if strings.EqualFold(a.Email, email) {
+				existing = a
+			}
+		}
+		if existing == nil && len(list) >= mailMaxAccounts {
+			return nil, mailErr("Можно подключить не больше %d ящиков", mailMaxAccounts)
+		}
+	}
+	if existing != nil && accountID > 0 {
+		for _, a := range mustAccounts(ctx, s, userID) {
+			if a.ID != existing.ID && strings.EqualFold(a.Email, email) {
+				return nil, mailErr("Ящик %s уже подключён", email)
+			}
+		}
 	}
 	pass := in.Password
 	if pass == "" {
@@ -252,7 +305,11 @@ func (s *MailService) SaveAccount(ctx context.Context, userID int, in MailAccoun
 	if err != nil {
 		return nil, err
 	}
-	saved, err := s.repo.SaveAccount(ctx, &repositories.MailAccount{UserID: userID, Email: email, DisplayName: acc.DisplayName,
+	var id int
+	if existing != nil {
+		id = existing.ID
+	}
+	saved, err := s.repo.SaveAccount(ctx, &repositories.MailAccount{ID: id, UserID: userID, Email: email, DisplayName: acc.DisplayName,
 		Username: acc.Username, PasswordEnc: sealed, IMAP: imapSrv, SMTP: smtpSrv, Signature: strings.TrimSpace(in.Signature)})
 	if err != nil {
 		return nil, err
@@ -264,15 +321,26 @@ func (s *MailService) SaveAccount(ctx context.Context, userID int, in MailAccoun
 	if inbox, err := s.repo.FolderByRole(ctx, saved.ID, mailclient.RoleInbox); err == nil {
 		_ = s.syncFolders(ctx, saved, false, []*repositories.MailFolder{inbox})
 	}
-	if fresh, err := s.repo.AccountByUser(ctx, userID); err == nil {
+	if fresh, err := s.repo.AccountByUser(ctx, userID, saved.ID); err == nil {
 		saved = fresh
 	}
 	return viewOf(saved), nil
 }
 
+// mustAccounts — ящики сотрудника; при ошибке — пустой список (только для
+// проверки повторного адреса).
+func mustAccounts(ctx context.Context, s *MailService, userID int) []*repositories.MailAccount {
+	list, _ := s.repo.AccountsByUser(ctx, userID)
+	return list
+}
+
 // UpdateSignature — подпись и имя отправителя (без повторной проверки ящика).
-func (s *MailService) UpdateSignature(ctx context.Context, userID int, signature, displayName string) error {
-	err := s.repo.UpdateSignature(ctx, userID, strings.TrimSpace(signature), strings.TrimSpace(displayName))
+func (s *MailService) UpdateSignature(ctx context.Context, userID, accountID int, signature, displayName string) error {
+	a, err := s.account(ctx, userID, accountID)
+	if err != nil {
+		return err
+	}
+	err = s.repo.UpdateSignature(ctx, userID, a.ID, strings.TrimSpace(signature), strings.TrimSpace(displayName))
 	if errors.Is(err, repositories.ErrMailNotFound) {
 		return ErrNotFound
 	}
@@ -281,13 +349,20 @@ func (s *MailService) UpdateSignature(ctx context.Context, userID int, signature
 
 // DeleteAccount отключает ящик: в CRM удаляется пароль и кэш писем, на
 // почтовом сервере ничего не трогается.
-func (s *MailService) DeleteAccount(ctx context.Context, userID int) error {
-	return s.repo.DeleteAccount(ctx, userID)
+func (s *MailService) DeleteAccount(ctx context.Context, userID, accountID int) error {
+	a, err := s.account(ctx, userID, accountID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.repo.DeleteAccount(ctx, userID, a.ID)
 }
 
 // Folders — папки ящика (порядок: Входящие, Отправленные, Черновики, остальные, Спам, Корзина).
-func (s *MailService) Folders(ctx context.Context, userID int) ([]*repositories.MailFolder, error) {
-	a, err := s.account(ctx, userID)
+func (s *MailService) Folders(ctx context.Context, userID, accountID int) ([]*repositories.MailFolder, error) {
+	a, err := s.account(ctx, userID, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -309,8 +384,8 @@ func (s *MailService) Folders(ctx context.Context, userID int) ([]*repositories.
 }
 
 // Sync — проверить почту: список папок и указанную папку (0 — Входящие).
-func (s *MailService) Sync(ctx context.Context, userID, folderID int) error {
-	a, err := s.account(ctx, userID)
+func (s *MailService) Sync(ctx context.Context, userID, accountID, folderID int) error {
+	a, err := s.account(ctx, userID, accountID)
 	if err != nil {
 		return err
 	}
@@ -453,8 +528,8 @@ type MessagePage struct {
 
 // Messages — письма папки. Папку, которую ещё ни разу не открывали, сначала
 // загружает с сервера.
-func (s *MailService) Messages(ctx context.Context, userID, folderID int, q string, page, size int) (*MessagePage, error) {
-	a, err := s.account(ctx, userID)
+func (s *MailService) Messages(ctx context.Context, userID, accountID, folderID int, q string, page, size int) (*MessagePage, error) {
+	a, err := s.account(ctx, userID, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +560,14 @@ func (s *MailService) Messages(ctx context.Context, userID, folderID int, q stri
 
 // message — письмо сотрудника и его папка.
 func (s *MailService) message(ctx context.Context, userID int, id int64) (*repositories.MailAccount, *repositories.MailFolder, *repositories.MailMessage, error) {
-	a, err := s.account(ctx, userID)
+	accountID, err := s.repo.MessageAccount(ctx, userID, id)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	a, err := s.account(ctx, userID, accountID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -739,7 +821,14 @@ func quoteOf(m *repositories.MailMessage, forward bool) (string, string) {
 
 // Send — отправить письмо; копия кладётся в «Отправленные».
 func (s *MailService) Send(ctx context.Context, userID int, in MailSendInput) error {
-	a, err := s.account(ctx, userID)
+	// Ответ и пересылка уходят с того ящика, куда пришло исходное письмо.
+	accountID := in.AccountID
+	if quote := max(in.ReplyToID, in.ForwardOfID); quote > 0 {
+		if id, err := s.repo.MessageAccount(ctx, userID, quote); err == nil {
+			accountID = id
+		}
+	}
+	a, err := s.account(ctx, userID, accountID)
 	if err != nil {
 		return err
 	}
@@ -761,10 +850,18 @@ func (s *MailService) Send(ctx context.Context, userID int, in MailSendInput) er
 	out := mailclient.Outgoing{From: mailclient.Address{Name: a.DisplayName, Email: a.Email}, To: to, Cc: cc, Bcc: bcc,
 		Subject: strings.TrimSpace(in.Subject), Attachments: in.Attachments}
 	text := strings.TrimRight(in.Text, " \n")
+	var htmlBody string
+	if strings.TrimSpace(in.HTML) != "" {
+		// Оформление из редактора: шрифт, цвет, списки, ссылки, смайлики.
+		clean, _ := mailclient.SanitizeHTML(in.HTML)
+		htmlBody = `<div style="font-family:Arial,sans-serif;font-size:14px">` + clean + `</div>`
+	} else {
+		htmlBody = textToHTML(text)
+	}
 	if a.Signature != "" {
 		text += "\n\n-- \n" + a.Signature
+		htmlBody += "<br>" + textToHTML("-- \n"+a.Signature)
 	}
-	htmlBody := textToHTML(text)
 
 	var orig *repositories.MailMessage
 	var origFolder *repositories.MailFolder
@@ -782,11 +879,10 @@ func (s *MailService) Send(ctx context.Context, userID int, in MailSendInput) er
 		}
 		qText, qHTML := quoteOf(orig, in.ForwardOfID > 0)
 		text += "\n\n" + qText
-		if qHTML != "" {
-			htmlBody += "<br>" + qHTML
-		} else {
-			htmlBody = textToHTML(text)
+		if qHTML == "" {
+			qHTML = textToHTML(qText)
 		}
+		htmlBody += "<br>" + qHTML
 		if in.ReplyToID > 0 {
 			out.InReplyTo, out.References = orig.MessageID, orig.References
 		}
