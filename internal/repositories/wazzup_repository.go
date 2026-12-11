@@ -796,6 +796,36 @@ func (r *wazzupRepository) GetChatChannelID(ctx context.Context, transport, exte
 	return channelID, nil
 }
 
+// GetChatChannelIDs — все номера (external_channel_id), через которые шла
+// переписка с этим чатом, от свежего к старому. Один клиент может писать на
+// номера разных филиалов и разных аккаунтов Wazzup.
+func (r *wazzupRepository) GetChatChannelIDs(ctx context.Context, transport, externalChatID string) ([]string, error) {
+	const q = `
+		SELECT external_channel_id
+		FROM chats
+		WHERE external_provider = 'wazzup'
+		  AND external_transport = $1
+		  AND external_chat_id = $2
+		  AND COALESCE(external_channel_id, '') <> ''
+		GROUP BY external_channel_id
+		ORDER BY MAX(id) DESC
+	`
+	rows, err := r.db.QueryContext(ctx, q, strings.ToLower(strings.TrimSpace(transport)), strings.TrimSpace(externalChatID))
+	if err != nil {
+		return nil, fmt.Errorf("get chat channel ids: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("get chat channel ids: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r *wazzupRepository) CreateLeadFromInbound(ctx context.Context, ownerID int, branchID *int, departmentID *int, phone, source, firstMessage string) (int, error) {
 	description := strings.TrimSpace(firstMessage)
 	normalizedPhone := normalizePhone(phone)

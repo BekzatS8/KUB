@@ -218,9 +218,13 @@ func (s *Service) GetIframe(ctx context.Context, ownerUserID int, companyID int,
 		acChannelID := channelID
 		// 1) Канал САМОГО чата (из нашей БД) — чтобы переписка открывалась от
 		//    правильного номера, а не от «первого активного»/пустого канала.
+		//    Берём номер этого же аккаунта: номер другого аккаунта окно не знает.
 		if acChannelID == "" {
-			if chID, cerr := s.repo.GetChatChannelID(ctx, transport, chatID); cerr == nil && chID != "" {
-				acChannelID = chID
+			for _, chID := range s.chatChannelIDs(ctx, transport, chatID) {
+				if chAcc, _, err := s.accountOfChannel(ctx, chID); err == nil && chAcc != nil && chAcc.Name == acc.Name {
+					acChannelID = chID
+					break
+				}
 			}
 		}
 		// 2) Fallback: первый активный канал транспорта (старое поведение).
@@ -266,19 +270,54 @@ func (s *Service) GetIframe(ctx context.Context, ownerUserID int, companyID int,
 // переписку (из карточки клиента или лида) открывается в аккаунте, к номеру
 // которого относится эта переписка, — даже если пришли из другого пункта
 // меню: в чужом аккаунте её просто нет.
+//
+// Если клиент писал на номера обоих аккаунтов, остаёмся в том, откуда пришли:
+// иначе МОП, у которого «Мессенджер 2» закрыт, вместо переписки получал «Нет
+// доступа» (замечание 11.12.2026).
 func (s *Service) iframeAccount(ctx context.Context, opts IframeOptions) (*AccountConfig, *models.WazzupIntegration, error) {
 	transport := normalizeTransport(opts.Transport)
 	if chatID := strings.TrimSpace(opts.ChatID); chatID != "" && transport != "" {
-		if chID, err := s.repo.GetChatChannelID(ctx, transport, chatID); err == nil && chID != "" {
-			if acc, integration, err := s.accountOfChannel(ctx, chID); err == nil && acc != nil {
+		requested := strings.TrimSpace(opts.Account)
+		var firstAcc *AccountConfig
+		var firstIntegration *models.WazzupIntegration
+		for _, chID := range s.chatChannelIDs(ctx, transport, chatID) {
+			acc, integration, err := s.accountOfChannel(ctx, chID)
+			if err != nil || acc == nil {
+				continue
+			}
+			if requested == "" || acc.Name == requested {
 				return acc, integration, nil
 			}
+			if firstAcc == nil {
+				firstAcc, firstIntegration = acc, integration
+			}
+		}
+		if firstAcc != nil {
+			return firstAcc, firstIntegration, nil
 		}
 	}
 	if strings.TrimSpace(opts.Account) != "" {
 		return s.connectedAccount(ctx, opts.Account)
 	}
 	return s.firstConnected(ctx)
+}
+
+// chatChannelIDsLister — репозиторий, умеющий отдать все номера переписки.
+type chatChannelIDsLister interface {
+	GetChatChannelIDs(ctx context.Context, transport, externalChatID string) ([]string, error)
+}
+
+// chatChannelIDs — номера, через которые шла переписка, от свежего к старому.
+func (s *Service) chatChannelIDs(ctx context.Context, transport, chatID string) []string {
+	if l, ok := s.repo.(chatChannelIDsLister); ok {
+		if ids, err := l.GetChatChannelIDs(ctx, transport, chatID); err == nil {
+			return ids
+		}
+	}
+	if chID, err := s.repo.GetChatChannelID(ctx, transport, chatID); err == nil && chID != "" {
+		return []string{chID}
+	}
+	return nil
 }
 
 func (s *Service) resolveIframeChannel(ctx context.Context, acc *AccountConfig, integration *models.WazzupIntegration, transport, channelID string) (*models.WazzupChannel, error) {

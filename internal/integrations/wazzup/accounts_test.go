@@ -15,6 +15,7 @@ type multiRepo struct {
 	integrations map[string]*models.WazzupIntegration // account → подключение
 	channels     map[int][]models.WazzupChannel       // integration id → номера
 	chatChannel  map[string]string                    // chat id → external channel id
+	chatChannels map[string][]string                  // chat id → все номера, свежий первым
 	upserts      []upsertCall
 }
 
@@ -30,6 +31,15 @@ func (r *multiRepo) ListChannels(_ context.Context, integrationID int) ([]models
 }
 func (r *multiRepo) GetChatChannelID(_ context.Context, _ string, chatID string) (string, error) {
 	return r.chatChannel[chatID], nil
+}
+func (r *multiRepo) GetChatChannelIDs(_ context.Context, _ string, chatID string) ([]string, error) {
+	if ids, ok := r.chatChannels[chatID]; ok {
+		return ids, nil
+	}
+	if id := r.chatChannel[chatID]; id != "" {
+		return []string{id}, nil
+	}
+	return nil, nil
 }
 func (r *multiRepo) UpsertIntegrationByAccount(_ context.Context, account string, _ int, _ string, crmHash, webhooksURI string, _ bool) (int, string, error) {
 	r.upserts = append(r.upserts, upsertCall{account: account, crmHash: crmHash, webhooksURI: webhooksURI})
@@ -138,6 +148,24 @@ func TestGetIframeDeepLinkFollowsChatAccount(t *testing.T) {
 	}
 	if resp.Account != AccountChild || lastCall(calls) != "child:iframe" {
 		t.Fatalf("chat of child number must open in child account: resp=%+v last=%q", resp, lastCall(calls))
+	}
+}
+
+// Клиент писал на номера обоих аккаунтов (последним — на дочерний): переход из
+// «Мессенджера» остаётся в основном аккаунте, а не уводит в закрытый для МОП
+// «Мессенджер 2» (замечание 11.12.2026).
+func TestGetIframeDeepLinkStaysInRequestedAccountWhenChatIsThere(t *testing.T) {
+	svc, repo, calls := newTwoAccountService(t)
+	repo.chatChannels = map[string][]string{"77005550525": {"child-shymkent", "main-almaty"}}
+
+	resp, err := svc.GetIframe(context.Background(), 5, 5, "Менеджер", IframeOptions{
+		Account: AccountMain, Transport: "whatsapp", ChatID: "77005550525",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Account != AccountMain || lastCall(calls) != "main:iframe" {
+		t.Fatalf("chat present in main must open in main: resp=%+v last=%q", resp, lastCall(calls))
 	}
 }
 
