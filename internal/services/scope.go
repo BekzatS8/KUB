@@ -389,7 +389,7 @@ type dealListRepo interface {
 //
 //	admin / management                → All
 //	sales                             → Branch(user.BranchID) + свой отдел
-//	visa                              → Branch(user.BranchID), все отделы
+//	visa                              → All (только просмотр)
 //	quality_control                   → All
 //	partner / hr / legal / unknown    → Forbidden
 func resolveDealScope(userID, roleID int, userRepo repositories.UserRepository) (DataScope, error) {
@@ -397,16 +397,15 @@ func resolveDealScope(userID, roleID int, userRepo repositories.UserRepository) 
 	case authz.RoleManagement, authz.RoleSystemAdmin, authz.RoleControl:
 		// quality_control observes all deals (read-only enforced elsewhere).
 		return DataScope{Kind: ScopeKindAll}, nil
-	case authz.RoleSales, authz.RoleVisa:
+	case authz.RoleVisa:
+		// Отдел сопровождения ведёт клиентов после продажи и смотрит сделки
+		// всех филиалов (замечание 11.12.2026); менять их не может — прав
+		// deals.update у роли нет.
+		return DataScope{Kind: ScopeKindAll}, nil
+	case authz.RoleSales:
 		branchID, deptID, err := resolveUserContext(userID, userRepo)
 		if err != nil {
 			return DataScope{Kind: ScopeKindForbidden}, err
-		}
-		// Отдел сопровождения ведёт клиентов после продажи: сделки оформляет
-		// отдел продаж, поэтому сопровождению нужны все сделки филиала, а не
-		// только своего отдела (замечание 10.12.2026: «Таблица» была пустой).
-		if roleID == authz.RoleVisa {
-			deptID = nil
 		}
 		return DataScope{Kind: ScopeKindBranch, BranchID: branchID, DepartmentID: deptID}, nil
 	default:

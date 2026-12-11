@@ -94,12 +94,13 @@ func TestResolveDealScope_AdminManagementAll(t *testing.T) {
 	}
 }
 
-// TestResolveDealScope_BranchRolesReturnBranch confirms sales/visa get ScopeKindBranch.
+// TestResolveDealScope_BranchRolesReturnBranch confirms sales gets ScopeKindBranch
+// (visa sees all branches since 11.12.2026 — see TestResolveDealScope_VisaSeesAllBranches).
 // (quality_control is now all-funnel — see TestResolveDealScope_ControlSeesAll.)
 func TestResolveDealScope_BranchRolesReturnBranch(t *testing.T) {
 	branchID := 5
 	userRepo := &docScopeUserRepoStub{user: &models.User{BranchID: &branchID}}
-	for _, roleID := range []int{authz.RoleSales, authz.RoleVisa} {
+	for _, roleID := range []int{authz.RoleSales} {
 		scope, err := resolveDealScope(100, roleID, userRepo)
 		if err != nil {
 			t.Errorf("role %d: unexpected error: %v", roleID, err)
@@ -266,23 +267,23 @@ func TestDealMatchesScope_ForbiddenAlwaysFalse(t *testing.T) {
 	}
 }
 
-// TestResolveDealScope_VisaSeesWholeBranch — отдел сопровождения видит сделки
-// всех отделов своего филиала (их оформляет отдел продаж), продажи — только
-// своего отдела (замечание 10.12.2026).
-func TestResolveDealScope_VisaSeesWholeBranch(t *testing.T) {
+// TestResolveDealScope_VisaSeesAllBranches — отдел сопровождения видит сделки
+// всех филиалов и отделов (замечания 10.12 и 11.12.2026), продажи — только
+// своего отдела.
+func TestResolveDealScope_VisaSeesAllBranches(t *testing.T) {
 	branchID, deptID := 5, 2
 	userRepo := &docScopeUserRepoStub{user: &models.User{BranchID: &branchID, DepartmentID: &deptID}}
 	visa, err := resolveDealScope(100, authz.RoleVisa, userRepo)
-	if err != nil || visa.DepartmentID != nil {
-		t.Fatalf("visa: want branch scope without department, got %+v err=%v", visa, err)
+	if err != nil || visa.Kind != ScopeKindAll {
+		t.Fatalf("visa: want all deals, got %+v err=%v", visa, err)
 	}
 	other := 7
 	if !dealMatchesScope(visa, &models.Deals{BranchID: &branchID, DepartmentID: &other}) {
 		t.Fatal("visa must see a sales deal of its branch")
 	}
 	otherBranch := 9
-	if dealMatchesScope(visa, &models.Deals{BranchID: &otherBranch}) {
-		t.Fatal("visa must not see deals of another branch")
+	if !dealMatchesScope(visa, &models.Deals{BranchID: &otherBranch}) {
+		t.Fatal("visa must see deals of another branch")
 	}
 	sales, err := resolveDealScope(100, authz.RoleSales, userRepo)
 	if err != nil || sales.DepartmentID == nil || *sales.DepartmentID != deptID {

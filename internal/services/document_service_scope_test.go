@@ -55,12 +55,14 @@ func TestResolveListBranchScope_ScopedRolesIgnoreRequestedBranch(t *testing.T) {
 	svc := &DocumentService{UserRepo: &docScopeUserRepoStub{user: &models.User{BranchID: &branchID}}}
 	requested := int64(9)
 
+	// Сопровождение видит документы всех филиалов (11.12.2026) — фильтр по
+	// филиалу остаётся тот, что выбрал сам пользователь.
 	got, err := svc.ResolveListBranchScope(100, authz.RoleVisa, &requested)
 	if err != nil {
 		t.Fatalf("visa ResolveListBranchScope failed: %v", err)
 	}
-	if got == nil || *got != 2 {
-		t.Fatalf("visa must be scoped to own branch, got %+v", got)
+	if got == nil || *got != 9 {
+		t.Fatalf("visa must keep requested branch, got %+v", got)
 	}
 
 	got, err = svc.ResolveListBranchScope(100, authz.RoleControl, &requested)

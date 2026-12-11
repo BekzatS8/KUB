@@ -337,11 +337,11 @@ func TestQualityControlScopeIsAll(t *testing.T) {
 }
 
 // TestResolveUserBranch_NilRepoReturnsForbidden verifies that branch-scoped DEAL
-// roles (sales/visa) fail closed when userRepo is missing. Leads are now
+// roles (sales) fail closed when userRepo is missing. Leads are now
 // ScopeKindAll for managers and need no branch lookup, so this now checks the
 // deal scope (which stays branch-scoped).
 func TestResolveUserBranch_NilRepoReturnsForbidden(t *testing.T) {
-	for _, roleID := range []int{authz.RoleSales, authz.RoleVisa} {
+	for _, roleID := range []int{authz.RoleSales} {
 		_, err := resolveDealScope(1, roleID, nil)
 		if err == nil {
 			t.Errorf("role %d: expected error when userRepo is nil, got nil", roleID)

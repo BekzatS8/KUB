@@ -150,7 +150,7 @@ func (s *DocumentService) SetStore(store storage.Storage) {
 
 func (s *DocumentService) branchScopeForRole(userID, roleID int) (*int, error) {
 	switch roleID {
-	case authz.RoleSales, authz.RoleVisa, authz.RoleControl, authz.RolePartner:
+	case authz.RoleSales, authz.RoleControl, authz.RolePartner:
 		if s.UserRepo == nil {
 			return nil, ErrForbidden
 		}
@@ -160,6 +160,10 @@ func (s *DocumentService) branchScopeForRole(userID, roleID int) (*int, error) {
 		}
 		return u.BranchID, nil
 	case authz.RoleManagement, authz.RoleSystemAdmin, authz.RoleHR, authz.RoleLegal:
+		return nil, nil
+	case authz.RoleVisa:
+		// Сопровождение видит документы по сделкам всех филиалов, в том числе
+		// подписанные (замечание 11.12.2026).
 		return nil, nil
 	default:
 		return nil, ErrForbidden

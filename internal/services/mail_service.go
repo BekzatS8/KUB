@@ -223,6 +223,22 @@ func normServer(sv mailclient.Server, defPort int) (mailclient.Server, error) {
 	return sv, nil
 }
 
+func isGmailHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "gmail.com" || strings.HasSuffix(h, ".gmail.com") || strings.HasSuffix(h, ".googlemail.com")
+}
+
+// describeConnErrFor — как describeConnErr, но для Gmail при отказе во входе
+// объясняет, где взять пароль приложения: обычный пароль Gmail не принимает.
+func describeConnErrFor(err error, what, host string) string {
+	if isGmailHost(host) && errors.Is(err, mailclient.ErrAuth) {
+		return "Gmail не принял пароль. Нужен не обычный пароль от Gmail, а «пароль приложения» из 16 букв: " +
+			"в аккаунте Google включите двухэтапную проверку, затем откройте myaccount.google.com/apppasswords, " +
+			"создайте пароль (название любое, например CRM) и вставьте его сюда."
+	}
+	return describeConnErr(err, what)
+}
+
 // describeConnErr — понятный текст по ошибке связи с ящиком.
 func describeConnErr(err error, what string) string {
 	switch {
@@ -286,12 +302,20 @@ func (s *MailService) SaveAccount(ctx context.Context, userID, accountID int, in
 			return nil, mailErr("Введите пароль от почты заново")
 		}
 	}
+	// Google показывает пароль приложения группами по 4 буквы через пробел —
+	// люди копируют его вместе с пробелами.
+	if isGmailHost(imapSrv.Host) {
+		if p := strings.ReplaceAll(pass, " ", ""); len(p) == 16 {
+			pass = p
+		}
+	}
 	acc := mailclient.Account{Email: email, DisplayName: strings.TrimSpace(in.DisplayName), Username: strings.TrimSpace(in.Username),
 		Password: pass, IMAP: imapSrv, SMTP: smtpSrv}
 
 	sess, err := mailclient.Open(acc)
 	if err != nil {
-		return nil, mailErr("%s", describeConnErr(err, "чтение почты, IMAP"))
+		log.Printf("[mail] user %d: connect check failed (IMAP %s): %v", userID, imapSrv.Host, err)
+		return nil, mailErr("%s", describeConnErrFor(err, "чтение почты, IMAP", imapSrv.Host))
 	}
 	folders, err := sess.Folders()
 	sess.Close()
@@ -299,7 +323,8 @@ func (s *MailService) SaveAccount(ctx context.Context, userID, accountID int, in
 		return nil, mailErr("%s", describeConnErr(err, "чтение почты, IMAP"))
 	}
 	if err := mailclient.CheckSMTP(acc); err != nil {
-		return nil, mailErr("%s", describeConnErr(err, "отправка почты, SMTP"))
+		log.Printf("[mail] user %d: connect check failed (SMTP %s): %v", userID, smtpSrv.Host, err)
+		return nil, mailErr("%s", describeConnErrFor(err, "отправка почты, SMTP", smtpSrv.Host))
 	}
 	sealed, err := s.box.Seal(pass)
 	if err != nil {
