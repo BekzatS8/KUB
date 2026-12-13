@@ -171,40 +171,61 @@ func (r *SiteIntegrationRepository) ActiveFunnels(ctx context.Context) ([]SiteFu
 
 // PublicStages — все тексты этапов, которые может увидеть клиент.
 func (r *SiteIntegrationRepository) PublicStages(ctx context.Context) ([]string, error) {
-	rows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT site_public_stage(fs.id) AS t
-		FROM funnel_stages fs JOIN funnels f ON f.id = fs.funnel_id
-		WHERE fs.is_active = TRUE AND f.is_active = TRUE
-		ORDER BY t`)
+	codes, err := r.PublicCodes(ctx, "case")
 	if err != nil {
 		return nil, err
 	}
+	out := make([]string, 0, len(codes))
+	for _, c := range codes {
+		out = append(out, c.Name)
+	}
+	return out, nil
+}
+
+// SitePublicCode — этап визы или статус заявки так, как его видит клиент
+// (справочник site_public_codes, миграция 116).
+type SitePublicCode struct {
+	Code    string `json:"code"`
+	Name    string `json:"name"`
+	IsFinal bool   `json:"is_final"`
+}
+
+// PublicCodes — справочник по области: case — этапы визы, lead — статусы заявки.
+func (r *SiteIntegrationRepository) PublicCodes(ctx context.Context, scope string) ([]SitePublicCode, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT code, name, is_final FROM site_public_codes WHERE scope = $1 ORDER BY position, code`, scope)
+	if err != nil {
+		return nil, fmt.Errorf("site public codes: %w", err)
+	}
 	defer rows.Close()
-	out := []string{}
+	out := []SitePublicCode{}
 	for rows.Next() {
-		var s sql.NullString
-		if err := rows.Scan(&s); err != nil {
+		var c SitePublicCode
+		if err := rows.Scan(&c.Code, &c.Name, &c.IsFinal); err != nil {
 			return nil, err
 		}
-		if s.Valid && s.String != "" {
-			out = append(out, s.String)
-		}
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
-// SiteStageTitle — этап воронки и текст для клиента.
+// SiteStageTitle — этап воронки и то, как его видит клиент: код этапа визы
+// (для сделок) и код статуса заявки (для лидов). Пустой код — автоматически;
+// CaseEffective — какой этап визы клиент видит сейчас.
 type SiteStageTitle struct {
-	StageID     int    `json:"stage_id"`
-	StageName   string `json:"stage_name"`
-	FunnelID    int    `json:"funnel_id"`
-	FunnelName  string `json:"funnel_name"`
-	PublicTitle string `json:"public_title"`
+	StageID       int    `json:"stage_id"`
+	StageName     string `json:"stage_name"`
+	FunnelID      int    `json:"funnel_id"`
+	FunnelName    string `json:"funnel_name"`
+	CaseCode      string `json:"case_code"`
+	LeadCode      string `json:"lead_code"`
+	CaseEffective string `json:"case_effective"`
 }
 
 func (r *SiteIntegrationRepository) StageTitles(ctx context.Context) ([]SiteStageTitle, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT fs.id, fs.name, f.id, f.name, COALESCE(st.public_title, '')
+		SELECT fs.id, fs.name, f.id, f.name, COALESCE(st.case_code, ''), COALESCE(st.lead_code, ''),
+		       site_case_stage_code(fs.id, NULL)
 		FROM funnel_stages fs
 		JOIN funnels f ON f.id = fs.funnel_id
 		LEFT JOIN site_stage_titles st ON st.stage_id = fs.id
@@ -217,7 +238,7 @@ func (r *SiteIntegrationRepository) StageTitles(ctx context.Context) ([]SiteStag
 	out := []SiteStageTitle{}
 	for rows.Next() {
 		var s SiteStageTitle
-		if err := rows.Scan(&s.StageID, &s.StageName, &s.FunnelID, &s.FunnelName, &s.PublicTitle); err != nil {
+		if err := rows.Scan(&s.StageID, &s.StageName, &s.FunnelID, &s.FunnelName, &s.CaseCode, &s.LeadCode, &s.CaseEffective); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -225,30 +246,45 @@ func (r *SiteIntegrationRepository) StageTitles(ctx context.Context) ([]SiteStag
 	return out, rows.Err()
 }
 
-// SaveStageTitles — пустой текст убирает свой текст этапа.
-func (r *SiteIntegrationRepository) SaveStageTitles(ctx context.Context, titles map[int]string) error {
+// SiteStageCodes — коды этапа для клиента; пустой — автоматически.
+type SiteStageCodes struct {
+	CaseCode string
+	LeadCode string
+}
+
+// SaveStageTitles сохраняет коды этапов. Оба кода пустые — настройка этапа
+// убирается и коды подбираются автоматически.
+func (r *SiteIntegrationRepository) SaveStageTitles(ctx context.Context, codes map[int]SiteStageCodes) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for id, t := range titles {
-		t = strings.TrimSpace(t)
-		if t == "" {
+	for id, c := range codes {
+		if c.CaseCode == "" && c.LeadCode == "" {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM site_stage_titles WHERE stage_id = $1`, id); err != nil {
 				return err
 			}
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO site_stage_titles (stage_id, public_title, updated_at)
-			SELECT $1, $2, NOW() WHERE EXISTS (SELECT 1 FROM funnel_stages WHERE id = $1)
-			ON CONFLICT (stage_id) DO UPDATE SET public_title = EXCLUDED.public_title, updated_at = NOW()`,
-			id, t); err != nil {
+			INSERT INTO site_stage_titles (stage_id, case_code, lead_code, updated_at)
+			SELECT $1, NULLIF($2, ''), NULLIF($3, ''), NOW() WHERE EXISTS (SELECT 1 FROM funnel_stages WHERE id = $1)
+			ON CONFLICT (stage_id) DO UPDATE SET case_code = EXCLUDED.case_code, lead_code = EXCLUDED.lead_code, updated_at = NOW()`,
+			id, c.CaseCode, c.LeadCode); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Смена кодов меняет то, что видят клиенты: статусы их заявок пересчитываем
+	// сразу (события уйдут сайту), этапы сделок — при следующем движении.
+	if _, err := r.db.ExecContext(ctx, `
+		SELECT site_refresh_lead_status(lead_id) FROM site_lead_requests WHERE lead_id IS NOT NULL`); err != nil {
+		return fmt.Errorf("site refresh lead statuses: %w", err)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- поиск карточки
@@ -396,6 +432,8 @@ type SiteLeadInput struct {
 	Comment       string
 	BranchID      int
 	FunnelID      *int
+	// Franchise — данные заявки на франшизу (JSON), только для kind=franchise.
+	Franchise []byte
 
 	Title       string
 	Description string
@@ -531,8 +569,10 @@ func (r *SiteIntegrationRepository) CreateLead(ctx context.Context, in SiteLeadI
 	raw, _ := json.Marshal(res)
 	if _, err = tx.ExecContext(ctx, `
 		UPDATE site_lead_requests
-		SET lead_id = $2, client_id = $3, contact_created = $4, possible_duplicate = $5, response = $6
-		WHERE id = $1`, reqID, res.LeadID, res.ContactID, res.ContactCreated, res.PossibleDuplicate, raw); err != nil {
+		SET lead_id = $2, client_id = $3, contact_created = $4, possible_duplicate = $5, response = $6,
+		    franchise = $7::jsonb, last_status = site_lead_status_code($2)
+		WHERE id = $1`, reqID, res.LeadID, res.ContactID, res.ContactCreated, res.PossibleDuplicate, raw,
+		nullJSON(in.Franchise)); err != nil {
 		return nil, false, fmt.Errorf("site lead request update: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -577,6 +617,37 @@ func createSiteClientTx(ctx context.Context, tx *sql.Tx, in SiteLeadInput) (int,
 		return 0, fmt.Errorf("site create client profile: %w", err)
 	}
 	return id, nil
+}
+
+// nullJSON — пустой JSON как NULL.
+func nullJSON(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
+}
+
+// ContactLeads — заявки клиента с сайта в виде для сайта, свежие первыми.
+func (r *SiteIntegrationRepository) ContactLeads(ctx context.Context, clientID int) ([]json.RawMessage, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT site_lead_json(r.lead_id) FROM site_lead_requests r
+		WHERE r.client_id = $1 AND r.lead_id IS NOT NULL
+		ORDER BY r.created_at DESC, r.id DESC`, clientID)
+	if err != nil {
+		return nil, fmt.Errorf("site contact leads: %w", err)
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if len(raw) > 0 {
+			out = append(out, json.RawMessage(raw))
+		}
+	}
+	return out, rows.Err()
 }
 
 // ---------------------------------------------------------------- услуги

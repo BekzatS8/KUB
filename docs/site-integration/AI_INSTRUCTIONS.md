@@ -64,8 +64,9 @@
 7. Обработка по `type`:
    - `ping` — ничего.
    - `case.created`, `case.stage_changed`:
-     - найди аккаунт по `contact_id` и upsert услуги по `case_id` (`country`, `visa_type`, `public_stage`, `updated_at`);
+     - найди аккаунт по `contact_id` и upsert услуги по `case_id` (`lead_id`, `country`, `visa_type`, `stage.code`, `stage.name`, `stage.is_final`, `updated_at`); в логике опирайся на `stage.code` (список — `case_stages` в справочнике), показывай `stage.name`;
      - **не затирай** запись, если у сохранённой `occurred_at` новее: события могут прийти не по порядку.
+   - `lead.status_changed` — upsert заявки по `lead_id` (`status.code`, `status.name`, `status.is_final`, `case_id`), с той же проверкой `occurred_at`. Статусы — `lead_statuses` в справочнике.
    - `ticket.replied` — добавь `message` в обращение `ticket_id` (дедуп по `message.id`), выставь `status`, уведоми клиента.
    - `ticket.status_changed` — выставь `status`, если событие новее сохранённого.
    - Неизвестный `type` — игнорируй с кодом `200`.

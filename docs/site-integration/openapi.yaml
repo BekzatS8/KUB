@@ -81,6 +81,28 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /contacts/{contact_id}/leads:
+    get:
+      summary: Заявки клиента с сайта и их статусы
+      operationId: listLeads
+      parameters:
+        - $ref: "#/components/parameters/ContactID"
+      responses:
+        "200":
+          description: Заявки, новые сверху
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [leads]
+                properties:
+                  leads:
+                    type: array
+                    items: { $ref: "#/components/schemas/SiteLead" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /contacts/{contact_id}/cases:
     get:
       summary: Визовые услуги клиента и их публичные этапы
@@ -144,7 +166,7 @@ paths:
                 site_ticket_id: { type: string, maxLength: 100 }
                 subject: { type: string, maxLength: 300 }
                 text: { type: string, maxLength: 10000 }
-            example: { contact_id: 18342, site_ticket_id: t-000152, subject: Вопрос по документам, text: Нужно ли переводить справку с работы? }
+            example: { contact_id: 18342, site_ticket_id: t-000152, subject: Вопрос по документам, text: "Нужно ли переводить справку с работы?" }
       responses:
         "200":
           description: Обращение создано (или повтор)
@@ -219,7 +241,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [branches, lead_kinds, visa_types, public_stages, ticket_statuses]
+                required: [branches, lead_kinds, visa_types, case_stages, lead_statuses, public_stages, ticket_statuses, franchise]
                 properties:
                   branches:
                     type: array
@@ -232,8 +254,16 @@ paths:
                         name: { type: string }
                   lead_kinds: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
                   visa_types: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
-                  public_stages: { type: array, items: { type: string } }
+                  case_stages: { type: array, items: { $ref: "#/components/schemas/PublicCode" }, description: Этапы визы для клиента }
+                  lead_statuses: { type: array, items: { $ref: "#/components/schemas/PublicCode" }, description: Статусы заявки для клиента }
+                  public_stages: { type: array, items: { type: string }, description: Подписи case_stages (совместимость) }
                   ticket_statuses: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
+                  franchise:
+                    type: object
+                    properties:
+                      budgets: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
+                      premises: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
+                      launch: { type: array, items: { $ref: "#/components/schemas/CodeName" } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
@@ -330,7 +360,17 @@ components:
           type: object
           required: [kind, branch]
           properties:
-            kind: { type: string, enum: [visa, vacancy, consultation] }
+            kind: { type: string, enum: [visa, vacancy, consultation, franchise] }
+            franchise:
+              type: object
+              description: Только для kind=franchise; все поля необязательные
+              properties:
+                country: { type: string, maxLength: 100 }
+                city: { type: string, maxLength: 100 }
+                budget: { type: string, enum: ["3-5", "5-7", "7-10", "10+"], description: млн ₸ }
+                business_experience: { type: boolean }
+                premises: { type: string, enum: [own, rent, none] }
+                launch: { type: string, enum: [3m, 6m, 12m, later] }
             country: { type: string, maxLength: 100 }
             visa_type: { type: string, enum: [tourist, work, study, business, medical, guest, other] }
             vacancy:
@@ -370,15 +410,50 @@ components:
         contact_created: { type: boolean, description: true — карточка создана этой заявкой }
         possible_duplicate: { type: boolean, description: true — подошли несколько карточек, лид привязан к самой свежей }
 
+    PublicCode:
+      type: object
+      required: [code, name, is_final]
+      properties:
+        code: { type: string, description: Постоянный код }
+        name: { type: string }
+        is_final: { type: boolean, description: true — конечное состояние }
+
+    CaseStage:
+      allOf:
+        - $ref: "#/components/schemas/PublicCode"
+        - properties:
+            code: { enum: [accepted, docs_collecting, docs_review, consulate_booking, docs_submitted, visa_review, visa_ready, rejected, paused] }
+
+    LeadStatus:
+      allOf:
+        - $ref: "#/components/schemas/PublicCode"
+        - properties:
+            code: { enum: [new, contacted, consultation, in_progress, closed] }
+
     Case:
       type: object
-      required: [case_id, country, visa_type, public_stage, updated_at]
+      required: [case_id, lead_id, country, visa_type, stage, public_stage, updated_at]
       properties:
         case_id: { type: integer }
+        lead_id: { type: [integer, "null"], description: Заявка, из которой выросла услуга }
         country: { type: [string, "null"] }
         visa_type: { type: [string, "null"], enum: [tourist, work, study, business, medical, guest, other, null] }
-        public_stage: { type: [string, "null"], description: Текст этапа для клиента }
+        stage: { $ref: "#/components/schemas/CaseStage" }
+        public_stage: { type: string, description: То же, что stage.name (совместимость) }
         updated_at: { type: string, format: date-time, description: Последняя смена этапа }
+
+    SiteLead:
+      type: object
+      required: [lead_id, contact_id, kind, status, public_status, case_id, created_at, updated_at]
+      properties:
+        lead_id: { type: integer }
+        contact_id: { type: integer }
+        kind: { type: string, enum: [visa, vacancy, consultation, franchise] }
+        status: { $ref: "#/components/schemas/LeadStatus" }
+        public_status: { type: string, description: То же, что status.name }
+        case_id: { type: [integer, "null"], description: Визовая услуга по заявке, если оформление начато }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
 
     TicketStatus:
       type: string
@@ -413,17 +488,25 @@ components:
       description: Набор полей зависит от type (см. README, раздел 5.2)
       properties:
         event_id: { type: string, example: evt_55120 }
-        type: { type: string, enum: [case.created, case.stage_changed, ticket.replied, ticket.status_changed, ping] }
+        type: { type: string, enum: [case.created, case.stage_changed, lead.status_changed, ticket.replied, ticket.status_changed, ping] }
         occurred_at: { type: string, format: date-time }
         contact_id: { type: integer }
-        case_id: { type: integer }
+        case_id: { type: [integer, "null"] }
+        lead_id: { type: [integer, "null"] }
+        kind: { type: string }
         country: { type: [string, "null"] }
         visa_type: { type: [string, "null"] }
+        stage: { $ref: "#/components/schemas/CaseStage" }
         public_stage: { type: [string, "null"] }
+        public_status: { type: string }
         updated_at: { type: string, format: date-time }
         ticket_id: { type: integer }
         site_ticket_id: { type: string }
-        status: { $ref: "#/components/schemas/TicketStatus" }
+        status:
+          description: "ticket.*: код статуса обращения строкой; lead.status_changed: объект LeadStatus"
+          oneOf:
+            - $ref: "#/components/schemas/TicketStatus"
+            - $ref: "#/components/schemas/LeadStatus"
         message: { $ref: "#/components/schemas/TicketMessage" }
 
     Error:

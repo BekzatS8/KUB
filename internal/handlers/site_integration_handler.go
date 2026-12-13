@@ -152,7 +152,73 @@ func (l *siteRateLimiter) allow() (time.Duration, bool) {
 // ================================================================ справочники
 
 var siteKinds = []struct{ Code, Name string }{
-	{"visa", "Виза"}, {"vacancy", "Вакансия"}, {"consultation", "Консультация"},
+	{"visa", "Виза"}, {"vacancy", "Вакансия"}, {"consultation", "Консультация"}, {"franchise", "Франшиза"},
+}
+
+// Поля заявки на франшизу (13.12.2026).
+var (
+	siteFranchiseBudgets = []struct{ Code, Name string }{
+		{"3-5", "3–5 млн ₸"}, {"5-7", "5–7 млн ₸"}, {"7-10", "7–10 млн ₸"}, {"10+", "больше 10 млн ₸"},
+	}
+	siteFranchisePremises = []struct{ Code, Name string }{
+		{"own", "своё"}, {"rent", "аренда"}, {"none", "нет"},
+	}
+	siteFranchiseLaunch = []struct{ Code, Name string }{
+		{"3m", "через 3 месяца"}, {"6m", "через 6 месяцев"}, {"12m", "через 12 месяцев"}, {"later", "позже"},
+	}
+)
+
+func siteCodeNameOf(list []struct{ Code, Name string }, code string) string {
+	for _, v := range list {
+		if v.Code == code {
+			return v.Name
+		}
+	}
+	return ""
+}
+
+func siteCodes(list []struct{ Code, Name string }) string {
+	codes := make([]string, 0, len(list))
+	for _, v := range list {
+		codes = append(codes, v.Code)
+	}
+	return strings.Join(codes, ", ")
+}
+
+// siteFranchise — данные заявки на франшизу.
+type siteFranchise struct {
+	Country            string `json:"country,omitempty"`
+	City               string `json:"city,omitempty"`
+	Budget             string `json:"budget,omitempty"`
+	BusinessExperience *bool  `json:"business_experience,omitempty"`
+	Premises           string `json:"premises,omitempty"`
+	Launch             string `json:"launch,omitempty"`
+}
+
+// lines — строки для описания лида.
+func (f *siteFranchise) lines() []string {
+	var out []string
+	place := strings.Trim(strings.Join([]string{f.City, f.Country}, ", "), ", ")
+	if place != "" {
+		out = append(out, "Где открыть: "+place)
+	}
+	if f.Budget != "" {
+		out = append(out, "Бюджет: "+siteCodeNameOf(siteFranchiseBudgets, f.Budget))
+	}
+	if f.BusinessExperience != nil {
+		v := "нет"
+		if *f.BusinessExperience {
+			v = "да"
+		}
+		out = append(out, "Опыт в бизнесе: "+v)
+	}
+	if f.Premises != "" {
+		out = append(out, "Помещение: "+siteCodeNameOf(siteFranchisePremises, f.Premises))
+	}
+	if f.Launch != "" {
+		out = append(out, "Запуск: "+siteCodeNameOf(siteFranchiseLaunch, f.Launch))
+	}
+	return out
 }
 
 var siteVisaTypes = []struct{ Code, Name string }{
@@ -272,6 +338,16 @@ func (h *SiteIntegrationHandler) Dictionaries(c *gin.Context) {
 		siteError(c, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка CRM")
 		return
 	}
+	caseStages, err := h.repo.PublicCodes(ctx, "case")
+	if err != nil {
+		siteError(c, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка CRM")
+		return
+	}
+	leadStatuses, err := h.repo.PublicCodes(ctx, "lead")
+	if err != nil {
+		siteError(c, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка CRM")
+		return
+	}
 	for i := range branches {
 		branches[i].CRMCode = ""
 	}
@@ -287,7 +363,14 @@ func (h *SiteIntegrationHandler) Dictionaries(c *gin.Context) {
 		"lead_kinds":      conv(siteKinds),
 		"visa_types":      conv(siteVisaTypes),
 		"public_stages":   stages,
+		"case_stages":     caseStages,
+		"lead_statuses":   leadStatuses,
 		"ticket_statuses": conv(siteTicketStatuses),
+		"franchise": gin.H{
+			"budgets":  conv(siteFranchiseBudgets),
+			"premises": conv(siteFranchisePremises),
+			"launch":   conv(siteFranchiseLaunch),
+		},
 	})
 }
 
@@ -367,6 +450,8 @@ type siteLeadBody struct {
 	Vacancy  json.RawMessage `json:"vacancy"`
 	Branch   json.RawMessage `json:"branch"`
 	Comment  string          `json:"comment"`
+	// Franchise — только для kind=franchise.
+	Franchise *siteFranchise `json:"franchise"`
 }
 
 type siteLeadRequest struct {
@@ -484,7 +569,35 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 	if ld.Kind == "" {
 		add("lead.kind", "обязательное поле")
 	} else if siteKindName(ld.Kind) == "" {
-		add("lead.kind", "одно из: visa, vacancy, consultation")
+		add("lead.kind", "одно из: "+siteCodes(siteKinds))
+	}
+	var franchiseJSON []byte
+	if fr := ld.Franchise; fr != nil {
+		if ld.Kind != "franchise" {
+			add("lead.franchise", "только для kind=franchise")
+		} else {
+			fr.Country, fr.City = clean(fr.Country), clean(fr.City)
+			fr.Budget, fr.Premises, fr.Launch = clean(fr.Budget), strings.ToLower(clean(fr.Premises)), strings.ToLower(clean(fr.Launch))
+			if runeLen(fr.Country) > 100 {
+				add("lead.franchise.country", "не длиннее 100 символов")
+			}
+			if runeLen(fr.City) > 100 {
+				add("lead.franchise.city", "не длиннее 100 символов")
+			}
+			if fr.Budget != "" && siteCodeNameOf(siteFranchiseBudgets, fr.Budget) == "" {
+				add("lead.franchise.budget", "одно из: "+siteCodes(siteFranchiseBudgets))
+			}
+			if fr.Premises != "" && siteCodeNameOf(siteFranchisePremises, fr.Premises) == "" {
+				add("lead.franchise.premises", "одно из: "+siteCodes(siteFranchisePremises))
+			}
+			if fr.Launch != "" && siteCodeNameOf(siteFranchiseLaunch, fr.Launch) == "" {
+				add("lead.franchise.launch", "одно из: "+siteCodes(siteFranchiseLaunch))
+			}
+			franchiseJSON, _ = json.Marshal(fr)
+			if string(franchiseJSON) == "{}" {
+				franchiseJSON = nil
+			}
+		}
 	}
 	if ld.VisaType != "" && siteVisaTypeName(ld.VisaType) == "" {
 		add("lead.visa_type", "одно из: tourist, work, study, business, medical, guest, other")
@@ -562,7 +675,8 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 		"contact": map[string]string{"last_name": ct.LastName, "first_name": ct.FirstName, "phone": phone,
 			"email": ct.Email, "city": ct.City, "iin": ct.IIN},
 		"lead": map[string]string{"kind": ld.Kind, "country": ld.Country, "visa_type": ld.VisaType,
-			"vacancy": vacancy, "branch": strconv.Itoa(branch.ID), "comment": ld.Comment},
+			"vacancy": vacancy, "branch": strconv.Itoa(branch.ID), "comment": ld.Comment,
+			"franchise": string(franchiseJSON)},
 		"page": page, "utm": utm, "consent_at": consentAt.UTC().Format(time.RFC3339),
 	})
 
@@ -581,6 +695,7 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 		VisaTypeTitle:  siteVisaTypeName(ld.VisaType),
 		Comment:        ld.Comment,
 		BranchID:       branch.ID,
+		Franchise:      franchiseJSON,
 	}
 	if fid, ok := settings.Funnels[ld.Kind]; ok && fid > 0 {
 		if exists, _ := h.repo.FunnelExists(c.Request.Context(), fid); exists {
@@ -588,7 +703,7 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 			in.FunnelID = &f
 		}
 	}
-	in.Title, in.Description = siteLeadText(in, vacancy, page, utm, consentAt)
+	in.Title, in.Description = siteLeadText(in, vacancy, page, utm, consentAt, ld.Franchise)
 
 	res, replay, err := h.repo.CreateLead(c.Request.Context(), in)
 	switch {
@@ -606,7 +721,7 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 }
 
 // siteLeadText — название и описание лида для менеджера.
-func siteLeadText(in repositories.SiteLeadInput, vacancy, page string, utm map[string]string, consentAt time.Time) (string, string) {
+func siteLeadText(in repositories.SiteLeadInput, vacancy, page string, utm map[string]string, consentAt time.Time, fr *siteFranchise) (string, string) {
 	var title string
 	switch in.Kind {
 	case "visa":
@@ -621,6 +736,11 @@ func siteLeadText(in repositories.SiteLeadInput, vacancy, page string, utm map[s
 		title = "Сайт: вакансия"
 		if vacancy != "" {
 			title += " — " + vacancy
+		}
+	case "franchise":
+		title = "Сайт: франшиза"
+		if fr != nil && (fr.City != "" || fr.Country != "") {
+			title += " — " + strings.Trim(strings.Join([]string{fr.City, fr.Country}, ", "), ", ")
 		}
 	default:
 		title = "Сайт: консультация"
@@ -639,6 +759,9 @@ func siteLeadText(in repositories.SiteLeadInput, vacancy, page string, utm map[s
 	addLine("Страна", in.Country)
 	addLine("Тип визы", in.VisaTypeTitle)
 	addLine("Вакансия", vacancy)
+	if in.Kind == "franchise" && fr != nil {
+		lines = append(lines, fr.lines()...)
+	}
 	addLine("Комментарий клиента", in.Comment)
 	addLine("Страница", page)
 	if len(utm) > 0 {
@@ -714,6 +837,21 @@ func (h *SiteIntegrationHandler) Cases(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"cases": cases})
+}
+
+// GET /site/v1/contacts/{id}/leads — заявки клиента с сайта и их статусы.
+func (h *SiteIntegrationHandler) ContactLeads(c *gin.Context) {
+	id, ok := siteContactIDParam(c, "id")
+	if !ok || !h.siteContact(c, id) {
+		return
+	}
+	leads, err := h.repo.ContactLeads(c.Request.Context(), id)
+	if err != nil {
+		log.Printf("integration=site operation=contact_leads status=failed contact=%d err=%v", id, err)
+		siteError(c, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка CRM")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"leads": leads})
 }
 
 // ================================================================ 4.4 обращения
@@ -1059,7 +1197,7 @@ func (h *SiteIntegrationHandler) SaveSettings(c *gin.Context) {
 		clean := map[string]int{}
 		for k, v := range req.Funnels {
 			if siteKindName(k) == "" {
-				badRequest(c, "Тип заявки: visa, vacancy или consultation")
+				badRequest(c, "Тип заявки: "+siteCodes(siteKinds))
 				return
 			}
 			if v > 0 {
@@ -1166,36 +1304,72 @@ func (h *SiteIntegrationHandler) GetStageTitles(c *gin.Context) {
 	if _, ok := siteAdmin(c); !ok {
 		return
 	}
-	list, err := h.repo.StageTitles(c.Request.Context())
+	ctx := c.Request.Context()
+	list, err := h.repo.StageTitles(ctx)
 	if err != nil {
 		internalError(c, "failed to load stages")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": list})
+	caseCodes, err := h.repo.PublicCodes(ctx, "case")
+	if err != nil {
+		internalError(c, "failed to load public codes")
+		return
+	}
+	leadCodes, err := h.repo.PublicCodes(ctx, "lead")
+	if err != nil {
+		internalError(c, "failed to load public codes")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": list, "case_codes": caseCodes, "lead_codes": leadCodes})
 }
 
-// PUT /integrations/site/stage-titles {"titles":[{"stage_id":1,"public_title":"…"}]}
+// PUT /integrations/site/stage-titles
+// {"titles":[{"stage_id":1,"case_code":"docs_collecting","lead_code":""}]}
+// Пустой код — подбирается автоматически.
 func (h *SiteIntegrationHandler) SaveStageTitles(c *gin.Context) {
 	if _, ok := siteAdmin(c); !ok {
 		return
 	}
 	var req struct {
 		Titles []struct {
-			StageID     int    `json:"stage_id"`
-			PublicTitle string `json:"public_title"`
+			StageID  int    `json:"stage_id"`
+			CaseCode string `json:"case_code"`
+			LeadCode string `json:"lead_code"`
 		} `json:"titles"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		badRequest(c, "Invalid payload")
 		return
 	}
-	m := map[int]string{}
-	for _, t := range req.Titles {
-		if t.StageID > 0 {
-			m[t.StageID] = cut(strings.TrimSpace(t.PublicTitle), 200)
+	ctx := c.Request.Context()
+	valid := map[string]map[string]bool{"case": {}, "lead": {}}
+	for scope := range valid {
+		list, err := h.repo.PublicCodes(ctx, scope)
+		if err != nil {
+			internalError(c, "failed to load public codes")
+			return
+		}
+		for _, v := range list {
+			valid[scope][v.Code] = true
 		}
 	}
-	if err := h.repo.SaveStageTitles(c.Request.Context(), m); err != nil {
+	m := map[int]repositories.SiteStageCodes{}
+	for _, t := range req.Titles {
+		if t.StageID <= 0 {
+			continue
+		}
+		cc, lc := strings.TrimSpace(t.CaseCode), strings.TrimSpace(t.LeadCode)
+		if cc != "" && !valid["case"][cc] {
+			badRequest(c, "Неизвестный этап визы: "+cc)
+			return
+		}
+		if lc != "" && !valid["lead"][lc] {
+			badRequest(c, "Неизвестный статус заявки: "+lc)
+			return
+		}
+		m[t.StageID] = repositories.SiteStageCodes{CaseCode: cc, LeadCode: lc}
+	}
+	if err := h.repo.SaveStageTitles(ctx, m); err != nil {
 		internalError(c, "failed to save stage titles")
 		return
 	}
