@@ -1179,3 +1179,93 @@ func (r *SiteIntegrationRepository) MarkFailed(ctx context.Context, id int64, ne
 		id, next, errText)
 	return err
 }
+
+// SiteLeadRequestRow — заявка с сайта в разделе «Обращения с сайта» (замечания
+// 13.12.2026: заявки приходят сюда, а не в раздел «Клиенты»).
+type SiteLeadRequestRow struct {
+	ID            int64     `json:"id"`
+	CreatedAt     time.Time `json:"created_at"`
+	Kind          string    `json:"kind"`
+	LeadID        *int      `json:"lead_id,omitempty"`
+	LeadTitle     string    `json:"lead_title"`
+	FullName      string    `json:"full_name"`
+	Phone         string    `json:"phone"`
+	Country       string    `json:"country"`
+	City          string    `json:"city"`
+	BranchName    string    `json:"branch_name"`
+	OwnerName     string    `json:"owner_name"`
+	StatusCode    string    `json:"status_code"`
+	StatusName    string    `json:"status_name"`
+	HasDeal       bool      `json:"has_deal"`
+	ClientID      *int      `json:"client_id,omitempty"`
+	PossibleDuple bool      `json:"possible_duplicate"`
+}
+
+// ListLeadRequestsForStaff — заявки с сайта, свежие первыми. Рядовым
+// сотрудникам — заявки своего филиала или свои лиды.
+func (r *SiteIntegrationRepository) ListLeadRequestsForStaff(ctx context.Context, f SiteTicketFilter, query string, limit, offset int) ([]SiteLeadRequestRow, int, error) {
+	conds := []string{"r.lead_id IS NOT NULL"}
+	args := []any{}
+	if f.Limited {
+		args = append(args, f.OwnerID)
+		cond := fmt.Sprintf("(l.owner_id = $%d", len(args))
+		if f.BranchID != nil {
+			args = append(args, *f.BranchID)
+			cond += fmt.Sprintf(" OR l.branch_id = $%d", len(args))
+		}
+		conds = append(conds, cond+")")
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		args = append(args, "%"+strings.ToLower(q)+"%")
+		n := len(args)
+		cond := fmt.Sprintf("(LOWER(COALESCE(l.brief_full_name, '')) LIKE $%d OR LOWER(COALESCE(l.title, '')) LIKE $%d", n, n)
+		if digits := normalizePhone(q); len(digits) >= 4 {
+			args = append(args, "%"+digits+"%")
+			cond += fmt.Sprintf(" OR regexp_replace(COALESCE(l.phone, ''), '\\D', '', 'g') LIKE $%d", len(args))
+		}
+		conds = append(conds, cond+")")
+	}
+	where := " WHERE " + strings.Join(conds, " AND ")
+	from := `
+		FROM site_lead_requests r
+		JOIN leads l ON l.id = r.lead_id
+		LEFT JOIN branches b ON b.id = l.branch_id
+		LEFT JOIN users u ON u.id = l.owner_id
+		LEFT JOIN site_public_codes pc ON pc.code = r.last_status AND pc.scope = 'lead'`
+	var total int
+	if err := r.db.QueryRowContext(ctx, `SELECT count(*)`+from+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count site lead requests: %w", err)
+	}
+	args = append(args, limit, offset)
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT r.id, r.created_at, COALESCE(r.kind, ''), r.lead_id, COALESCE(l.title, ''),
+		       COALESCE(l.brief_full_name, ''), COALESCE(l.phone, ''), COALESCE(l.brief_country, ''), COALESCE(l.brief_city, ''),
+		       COALESCE(b.name, ''), COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.last_name, u.first_name)), ''), u.email, ''),
+		       COALESCE(r.last_status, ''), COALESCE(pc.name, ''),
+		       EXISTS (SELECT 1 FROM deals d WHERE d.lead_id = l.id AND d.deleted_at IS NULL),
+		       r.client_id, r.possible_duplicate`+from+where+
+		fmt.Sprintf(" ORDER BY r.created_at DESC, r.id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list site lead requests: %w", err)
+	}
+	defer rows.Close()
+	out := []SiteLeadRequestRow{}
+	for rows.Next() {
+		var x SiteLeadRequestRow
+		var leadID, clientID sql.NullInt64
+		if err := rows.Scan(&x.ID, &x.CreatedAt, &x.Kind, &leadID, &x.LeadTitle, &x.FullName, &x.Phone, &x.Country, &x.City,
+			&x.BranchName, &x.OwnerName, &x.StatusCode, &x.StatusName, &x.HasDeal, &clientID, &x.PossibleDuple); err != nil {
+			return nil, 0, err
+		}
+		if leadID.Valid {
+			v := int(leadID.Int64)
+			x.LeadID = &v
+		}
+		if clientID.Valid {
+			v := int(clientID.Int64)
+			x.ClientID = &v
+		}
+		out = append(out, x)
+	}
+	return out, total, rows.Err()
+}

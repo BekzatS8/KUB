@@ -32,6 +32,10 @@ type Employee struct {
 	UserName          string     `json:"user_name,omitempty"`
 	BranchID          *int       `json:"branch_id,omitempty"`
 	BranchName        string     `json:"branch_name,omitempty"`
+	// Удостоверение личности — подставляется в кадровые шаблоны.
+	IDDocNumber   string `json:"id_doc_number"`
+	IDDocIssuedAt string `json:"id_doc_issued_at"`
+	IDDocIssuedBy string `json:"id_doc_issued_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 	DeletedAt         *time.Time `json:"-"`
@@ -80,4 +84,19 @@ type EmployeeDocument struct {
 	FilePathPdf  string     `json:"-"`
 	FilePathDocx string     `json:"-"`
 	SignMetadata string     `json:"-"`
+}
+
+// EmployeeFile — документ, который сотрудник принёс при трудоустройстве
+// (паспорт, удостоверение, права, диплом, справка, прочее).
+type EmployeeFile struct {
+	ID             int64     `json:"id"`
+	EmployeeID     int       `json:"employee_id"`
+	Category       string    `json:"category"`
+	Title          string    `json:"title"`
+	FileKey        string    `json:"-"`
+	OriginalName   string    `json:"original_name"`
+	MimeType       string    `json:"mime_type"`
+	SizeBytes      int64     `json:"size_bytes"`
+	UploadedByName string    `json:"uploaded_by_name,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
 }

@@ -109,6 +109,17 @@ func normalizeEmployee(e *models.Employee) error {
 	e.Position = strings.TrimSpace(e.Position)
 	e.Type = strings.TrimSpace(e.Type)
 	e.FiredAt = strings.TrimSpace(e.FiredAt)
+	e.IDDocNumber = strings.TrimSpace(e.IDDocNumber)
+	e.IDDocIssuedAt = strings.TrimSpace(e.IDDocIssuedAt)
+	e.IDDocIssuedBy = strings.TrimSpace(e.IDDocIssuedBy)
+	if len(e.IDDocNumber) > 30 {
+		return invalid("Номер удостоверения — не длиннее 30 символов")
+	}
+	if e.IDDocIssuedAt != "" {
+		if _, ok := parseDate(e.IDDocIssuedAt); !ok {
+			return invalid("Неверная дата выдачи удостоверения")
+		}
+	}
 
 	switch {
 	case e.FullName == "":
@@ -459,6 +470,9 @@ func (s *EmployeeService) EmployeePlaceholders(e *models.Employee) map[string]st
 		"SALARY":        formatSalary(e.Salary),
 		"SALARY_WORDS":  amountToRuWords(int64(math.Round(e.Salary)), 0),
 		"HIRE_DATE":     formatRuDate(e.HiredAt),
+		"ID_NUMBER":     e.IDDocNumber,
+		"ID_ISSUE_DATE": formatRuDate(e.IDDocIssuedAt),
+		"ID_ISSUED_BY":  e.IDDocIssuedBy,
 		"DOC_DATE":      now.Format("02.01.2006"),
 		"DOC_DATE_TEXT": fmt.Sprintf("«%02d» %s %d г.", now.Day(), ruMonthsGenitive[now.Month()-1], now.Year()),
 	}
@@ -688,4 +702,108 @@ func IsEmployeeValidation(err error) (string, bool) {
 		return v.Msg, true
 	}
 	return "", false
+}
+
+// DeletePhoto — убрать фото сотрудника.
+func (s *EmployeeService) DeletePhoto(ctx context.Context, id, roleID int) error {
+	e, err := s.Get(ctx, id, roleID)
+	if err != nil {
+		return err
+	}
+	if e.PhotoKey == "" {
+		return nil
+	}
+	if err := s.repo.SetPhoto(ctx, id, ""); err != nil {
+		return err
+	}
+	_ = s.store.Delete(ctx, e.PhotoKey)
+	return nil
+}
+
+// ─── Документы, которые сотрудник принёс сам ────────────────────────────────
+
+var employeeFileCategories = map[string]bool{
+	"passport": true, "id_card": true, "driver_license": true,
+	"diploma": true, "certificate": true, "other": true,
+}
+
+const employeeFileMaxBytes = 25 << 20
+
+func (s *EmployeeService) ListFiles(ctx context.Context, employeeID, roleID int) ([]*models.EmployeeFile, error) {
+	if _, err := s.Get(ctx, employeeID, roleID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListFiles(ctx, employeeID)
+}
+
+// UploadFile — скан или фото документа: PDF, JPG, PNG, Word, до 25 МБ.
+func (s *EmployeeService) UploadFile(ctx context.Context, employeeID int, category, title, originalName, mimeType string, content []byte, userID, roleID int) (*models.EmployeeFile, error) {
+	if _, err := s.Get(ctx, employeeID, roleID); err != nil {
+		return nil, err
+	}
+	category = strings.TrimSpace(category)
+	if category == "" {
+		category = "other"
+	}
+	if !employeeFileCategories[category] {
+		return nil, invalid("Неизвестный вид документа")
+	}
+	if len(content) == 0 {
+		return nil, invalid("Пустой файл")
+	}
+	if len(content) > employeeFileMaxBytes {
+		return nil, invalid("Файл — не больше 25 МБ")
+	}
+	ext := strings.ToLower(filepath.Ext(originalName))
+	switch ext {
+	case ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".heic", ".doc", ".docx":
+	default:
+		return nil, invalid("Формат файла: PDF, JPG, PNG, Word")
+	}
+	title = strings.TrimSpace(title)
+	if len([]rune(title)) > 200 {
+		title = string([]rune(title)[:200])
+	}
+	key := fmt.Sprintf("employees/%d/files/%d_%s%s", employeeID, s.now().UnixNano(), safeFileBase(strings.TrimSuffix(filepath.Base(originalName), filepath.Ext(originalName))), ext)
+	if err := s.store.Save(ctx, bytes.NewReader(content), key); err != nil {
+		return nil, fmt.Errorf("save employee file: %w", err)
+	}
+	f := &models.EmployeeFile{
+		EmployeeID: employeeID, Category: category, Title: title, FileKey: key,
+		OriginalName: filepath.Base(originalName), MimeType: mimeType, SizeBytes: int64(len(content)),
+	}
+	id, err := s.repo.CreateFile(ctx, f, userID)
+	if err != nil {
+		_ = s.store.Delete(ctx, key)
+		return nil, err
+	}
+	return s.repo.GetFile(ctx, employeeID, id)
+}
+
+// OpenFile — содержимое загруженного документа.
+func (s *EmployeeService) OpenFile(ctx context.Context, employeeID int, fileID int64, roleID int) (*models.EmployeeFile, io.ReadSeekCloser, error) {
+	if _, err := s.Get(ctx, employeeID, roleID); err != nil {
+		return nil, nil, err
+	}
+	f, err := s.repo.GetFile(ctx, employeeID, fileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if f == nil {
+		return nil, nil, ErrNotFound
+	}
+	r, _, err := s.store.Open(ctx, f.FileKey)
+	if err != nil {
+		return nil, nil, ErrNotFound
+	}
+	return f, r, nil
+}
+
+// DeleteFile — убрать документ из карточки (запись помечается удалённой,
+// файл остаётся в хранилище — на случай ошибки).
+func (s *EmployeeService) DeleteFile(ctx context.Context, employeeID int, fileID int64, roleID int) error {
+	if _, err := s.Get(ctx, employeeID, roleID); err != nil {
+		return err
+	}
+	return s.repo.DeleteFile(ctx, employeeID, fileID)
 }

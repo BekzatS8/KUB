@@ -109,3 +109,5 @@ func TestOrganizationService_UpdatePropagatesRepoError(t *testing.T) {
 		t.Fatal("expected error, got nil")
 	}
 }
+
+func (r *stubOrgRepo) SetLogoKey(key string) error { return nil }

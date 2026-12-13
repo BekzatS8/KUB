@@ -32,7 +32,8 @@ const employeeSelect = `
 	       to_char(e.hired_at, 'YYYY-MM-DD'), COALESCE(to_char(e.fired_at, 'YYYY-MM-DD'), ''), e.employee_type,
 	       COALESCE(e.photo_key, ''), e.user_id,
 	       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.last_name, u.first_name)), ''), u.email, ''),
-	       e.branch_id, COALESCE(b.name, ''), e.created_at, e.updated_at
+	       e.branch_id, COALESCE(b.name, ''), e.created_at, e.updated_at,
+	       COALESCE(e.id_doc_number, ''), COALESCE(to_char(e.id_doc_issued_at, 'YYYY-MM-DD'), ''), COALESCE(e.id_doc_issued_by, '')
 	FROM employees e
 	LEFT JOIN users u ON u.id = e.user_id
 	LEFT JOIN branches b ON b.id = e.branch_id
@@ -44,7 +45,8 @@ func scanEmployee(row interface{ Scan(...any) error }) (*models.Employee, error)
 	if err := row.Scan(&e.ID, &e.FullName, &e.BirthDate, &e.IIN, &e.Address, &e.Phone, &e.Email,
 		&e.EmergencyName, &e.EmergencyRelation, &e.EmergencyPhone, &e.Position, &e.Salary,
 		&e.HiredAt, &e.FiredAt, &e.Type, &e.PhotoKey, &userID, &e.UserName,
-		&branchID, &e.BranchName, &e.CreatedAt, &e.UpdatedAt); err != nil {
+		&branchID, &e.BranchName, &e.CreatedAt, &e.UpdatedAt,
+		&e.IDDocNumber, &e.IDDocIssuedAt, &e.IDDocIssuedBy); err != nil {
 		return nil, err
 	}
 	e.UserID = nullIntPtr(userID)
@@ -174,11 +176,14 @@ func (r *EmployeeRepository) Create(ctx context.Context, e *models.Employee, cre
 	var id int
 	err := r.db.QueryRowContext(ctx, `
 		INSERT INTO employees (full_name, birth_date, iin, address, phone, email, emergency_name, emergency_relation,
-		                       emergency_phone, position, salary, hired_at, fired_at, employee_type, user_id, branch_id, created_by)
-		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NULLIF($17, 0))
+		                       emergency_phone, position, salary, hired_at, fired_at, employee_type, user_id, branch_id, created_by,
+		                       id_doc_number, id_doc_issued_at, id_doc_issued_by)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NULLIF($17, 0),
+		        NULLIF($18, ''), $19, NULLIF($20, ''))
 		RETURNING id
 	`, e.FullName, e.BirthDate, e.IIN, e.Address, e.Phone, e.Email, e.EmergencyName, e.EmergencyRelation,
-		e.EmergencyPhone, e.Position, e.Salary, e.HiredAt, nullDate(e.FiredAt), e.Type, e.UserID, e.BranchID, createdBy).Scan(&id)
+		e.EmergencyPhone, e.Position, e.Salary, e.HiredAt, nullDate(e.FiredAt), e.Type, e.UserID, e.BranchID, createdBy,
+		e.IDDocNumber, nullDate(e.IDDocIssuedAt), e.IDDocIssuedBy).Scan(&id)
 	if err != nil {
 		if isUniqueIINViolation(err) {
 			return 0, ErrEmployeeIINTaken
@@ -193,10 +198,12 @@ func (r *EmployeeRepository) Update(ctx context.Context, e *models.Employee) err
 		UPDATE employees
 		SET full_name = $2, birth_date = $3, iin = $4, address = $5, phone = $6, email = NULLIF($7, ''),
 		    emergency_name = $8, emergency_relation = $9, emergency_phone = $10, position = $11, salary = $12,
-		    hired_at = $13, fired_at = $14, employee_type = $15, user_id = $16, branch_id = $17, updated_at = NOW()
+		    hired_at = $13, fired_at = $14, employee_type = $15, user_id = $16, branch_id = $17,
+		    id_doc_number = NULLIF($18, ''), id_doc_issued_at = $19, id_doc_issued_by = NULLIF($20, ''), updated_at = NOW()
 		WHERE id = $1 AND deleted_at IS NULL
 	`, e.ID, e.FullName, e.BirthDate, e.IIN, e.Address, e.Phone, e.Email, e.EmergencyName, e.EmergencyRelation,
-		e.EmergencyPhone, e.Position, e.Salary, e.HiredAt, nullDate(e.FiredAt), e.Type, e.UserID, e.BranchID)
+		e.EmergencyPhone, e.Position, e.Salary, e.HiredAt, nullDate(e.FiredAt), e.Type, e.UserID, e.BranchID,
+		e.IDDocNumber, nullDate(e.IDDocIssuedAt), e.IDDocIssuedBy)
 	if err != nil {
 		if isUniqueIINViolation(err) {
 			return ErrEmployeeIINTaken
@@ -370,4 +377,62 @@ func (r *EmployeeRepository) Revoke(ctx context.Context, docID int64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ─── Загруженные документы сотрудника (паспорт, дипломы, справки…) ─────────
+
+func (r *EmployeeRepository) ListFiles(ctx context.Context, employeeID int) ([]*models.EmployeeFile, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT f.id, f.employee_id, f.category, f.title, f.file_key, f.original_name, f.mime_type, f.size_bytes,
+		       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.last_name, u.first_name)), ''), u.email, ''), f.created_at
+		FROM employee_files f
+		LEFT JOIN users u ON u.id = f.uploaded_by
+		WHERE f.employee_id = $1 AND f.deleted_at IS NULL
+		ORDER BY f.created_at DESC, f.id DESC`, employeeID)
+	if err != nil {
+		return nil, fmt.Errorf("list employee files: %w", err)
+	}
+	defer rows.Close()
+	out := []*models.EmployeeFile{}
+	for rows.Next() {
+		var f models.EmployeeFile
+		if err := rows.Scan(&f.ID, &f.EmployeeID, &f.Category, &f.Title, &f.FileKey, &f.OriginalName, &f.MimeType,
+			&f.SizeBytes, &f.UploadedByName, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &f)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) GetFile(ctx context.Context, employeeID int, fileID int64) (*models.EmployeeFile, error) {
+	var f models.EmployeeFile
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, employee_id, category, title, file_key, original_name, mime_type, size_bytes, created_at
+		FROM employee_files WHERE id = $1 AND employee_id = $2 AND deleted_at IS NULL`, fileID, employeeID).
+		Scan(&f.ID, &f.EmployeeID, &f.Category, &f.Title, &f.FileKey, &f.OriginalName, &f.MimeType, &f.SizeBytes, &f.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get employee file: %w", err)
+	}
+	return &f, nil
+}
+
+func (r *EmployeeRepository) CreateFile(ctx context.Context, f *models.EmployeeFile, uploadedBy int) (int64, error) {
+	var id int64
+	err := r.db.QueryRowContext(ctx, `
+		INSERT INTO employee_files (employee_id, category, title, file_key, original_name, mime_type, size_bytes, uploaded_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, 0)) RETURNING id`,
+		f.EmployeeID, f.Category, f.Title, f.FileKey, f.OriginalName, f.MimeType, f.SizeBytes, uploadedBy).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("create employee file: %w", err)
+	}
+	return id, nil
+}
+
+func (r *EmployeeRepository) DeleteFile(ctx context.Context, employeeID int, fileID int64) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE employee_files SET deleted_at = NOW() WHERE id = $1 AND employee_id = $2 AND deleted_at IS NULL`, fileID, employeeID)
+	return err
 }

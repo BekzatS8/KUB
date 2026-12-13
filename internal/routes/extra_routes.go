@@ -17,6 +17,8 @@ type ExtraHandlers struct {
 	Mail      *handlers.MailHandler
 	Analytics *handlers.AnalyticsHandler
 	Site      *handlers.SiteIntegrationHandler
+	Settings  *handlers.SettingsExtrasHandler
+	Templates *handlers.ClientTemplatesHandler
 }
 
 // RegisterSitePublicRoutes — API для сервера сайта kubvisa.kz (07.12.2026).
@@ -43,6 +45,26 @@ func RegisterSitePublicRoutes(r *gin.Engine, h *handlers.SiteIntegrationHandler)
 // после SetupRoutes: там на движок вешаются authMiddleware и ReadOnlyGuard, и
 // только маршруты, добавленные после этого, их получают.
 func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
+	// Замечания 13.12.2026: логотип организации, соцсети и интересы в профиле.
+	if h.Settings != nil {
+		r.GET("/api/v1/organization/logo", h.Settings.OrgLogo)
+		r.POST("/api/v1/organization/logo", h.Settings.UploadOrgLogo)
+		r.DELETE("/api/v1/organization/logo", h.Settings.DeleteOrgLogo)
+		r.GET("/branches/options", h.Settings.BranchOptions)
+		r.GET("/profile/extras", h.Settings.GetProfileExtras)
+		r.PUT("/profile/extras", h.Settings.SaveProfileExtras)
+	}
+	// Шаблоны документов клиентов из настроек (без программиста).
+	if h.Templates != nil {
+		tpl := r.Group("/documents/templates")
+		{
+			tpl.GET("", h.Templates.List)
+			tpl.POST("", h.Templates.Upload)
+			tpl.PUT("/:code", h.Templates.Update)
+			tpl.DELETE("/:code/file", h.Templates.ResetFile)
+			tpl.GET("/:code/file", h.Templates.Download)
+		}
+	}
 	if h.Calendar != nil {
 		cal := r.Group("/calendar")
 		{
@@ -104,6 +126,7 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 		{
 			st.GET("", h.Site.StaffList)
 			st.GET("/count", h.Site.StaffCount)
+			st.GET("/requests", h.Site.StaffLeadRequests)
 			st.GET("/:id", h.Site.StaffGet)
 			st.POST("/:id/reply", h.Site.StaffReply)
 			st.PATCH("/:id", h.Site.StaffSetStatus)
@@ -134,6 +157,11 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			emp.PUT("/:id", h.Employees.Update)
 			emp.POST("/:id/photo", h.Employees.UploadPhoto)
 			emp.GET("/:id/photo", h.Employees.Photo)
+			emp.DELETE("/:id/photo", h.Employees.DeletePhoto)
+			emp.GET("/:id/files", h.Employees.ListFiles)
+			emp.POST("/:id/files", h.Employees.UploadFile)
+			emp.GET("/:id/files/:fileId", h.Employees.FileContent)
+			emp.DELETE("/:id/files/:fileId", h.Employees.DeleteFile)
 			emp.GET("/:id/documents", h.Employees.ListDocuments)
 			emp.POST("/:id/documents", h.Employees.IssueDocuments)
 			emp.POST("/:id/documents/:docId/send", h.Employees.SendDocument)

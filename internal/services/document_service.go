@@ -580,7 +580,10 @@ func (s *DocumentService) SetTemplateDepartments(ctx context.Context, docType st
 }
 
 func isSupportedDocType(value string) bool {
-	_, ok := supportedDocTypes[normalizeDocType(value)]
+	if _, ok := supportedDocTypes[normalizeDocType(value)]; ok {
+		return true
+	}
+	_, ok := GetDocumentTypeSpec(value)
 	return ok
 }
 
@@ -2047,6 +2050,16 @@ func (s *DocumentService) CreateDocumentFromClient(
 
 	applyReasonCheckboxes(docType, mergedExtra, placeholders)
 	applyUKABYPlaceholders(docType, placeholders)
+	if spec.Uploaded {
+		// Бланк загружен из настроек: поля, которых CRM не знает, менеджер
+		// вводит в окне создания; незаполненные остаются пустыми, а не
+		// роняют генерацию.
+		for _, k := range spec.Placeholders {
+			if _, ok := placeholders[k]; !ok {
+				placeholders[k] = strings.TrimSpace(mergedExtra[k])
+			}
+		}
+	}
 
 	missingClient := mapClientMissing(docType, validateClientFieldsForDocType(docType, client))
 	required := requiredFieldsForClientType(spec, client, selectedTemplate)

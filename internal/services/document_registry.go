@@ -1,6 +1,9 @@
 package services
 
-import "sort"
+import (
+	"sort"
+	"sync"
+)
 
 type DocumentFormat string
 
@@ -36,6 +39,15 @@ type DocumentTypeSpec struct {
 	// Departments — отделы, которым доступен шаблон. Приходит не из реестра, а
 	// из таблицы document_template_departments: раскладку настраивает админ.
 	Departments []string `json:"departments"`
+	// Uploaded — бланк загружен из настроек (новый или заменяет встроенный).
+	Uploaded bool `json:"uploaded"`
+	// Custom — шаблона нет в коде, он целиком добавлен из настроек.
+	Custom bool `json:"custom"`
+	// Hidden — шаблон убран из списков (старые документы по нему открываются).
+	Hidden bool `json:"hidden,omitempty"`
+	// AskKeys — поля загруженного бланка, которых CRM не знает: их менеджер
+	// вводит в окне создания документа.
+	AskKeys []string `json:"ask_keys,omitempty"`
 }
 
 type ExtraKeySpec struct {
@@ -134,16 +146,75 @@ func optionalDealFallback(key string) ExtraKeySpec {
 	return ExtraKeySpec{Key: key, Optional: true, FallbackToDeal: true}
 }
 
-func ListDocumentTypeSpecs() []DocumentTypeSpec {
-	items := make([]DocumentTypeSpec, 0, len(documentTypeRegistry))
-	for _, spec := range documentTypeRegistry {
+// Шаблоны из настроек (замечания 13.12.2026): загруженный бланк заменяет
+// встроенный или добавляет новый тип; встроенный можно скрыть. Слой поверх
+// реестра из кода, обновляется при запуске и после каждого изменения.
+var (
+	templateOverlayMu sync.RWMutex
+	templateOverlay   = map[string]DocumentTypeSpec{}
+	templateHidden    = map[string]bool{}
+)
+
+func setTemplateOverlay(specs map[string]DocumentTypeSpec, hidden map[string]bool) {
+	templateOverlayMu.Lock()
+	defer templateOverlayMu.Unlock()
+	templateOverlay = specs
+	templateHidden = hidden
+}
+
+// allDocumentTypeSpecs — реестр с учётом настроек, включая скрытые шаблоны.
+func allDocumentTypeSpecs() []DocumentTypeSpec {
+	templateOverlayMu.RLock()
+	defer templateOverlayMu.RUnlock()
+	items := make([]DocumentTypeSpec, 0, len(documentTypeRegistry)+len(templateOverlay))
+	for code, spec := range documentTypeRegistry {
+		if o, ok := templateOverlay[code]; ok {
+			spec = o
+		}
+		spec.Hidden = templateHidden[code]
+		items = append(items, spec)
+	}
+	for code, spec := range templateOverlay {
+		if _, builtin := documentTypeRegistry[code]; builtin {
+			continue
+		}
+		spec.Hidden = templateHidden[code]
 		items = append(items, spec)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].DocType < items[j].DocType })
 	return items
 }
 
+// ListDocumentTypeSpecs — шаблоны, по которым можно создавать документы
+// (скрытые в настройках не входят).
+func ListDocumentTypeSpecs() []DocumentTypeSpec {
+	all := allDocumentTypeSpecs()
+	items := make([]DocumentTypeSpec, 0, len(all))
+	for _, spec := range all {
+		if !spec.Hidden {
+			items = append(items, spec)
+		}
+	}
+	return items
+}
+
 func GetDocumentTypeSpec(docType string) (DocumentTypeSpec, bool) {
-	spec, ok := documentTypeRegistry[normalizeDocType(docType)]
+	code := normalizeDocType(docType)
+	templateOverlayMu.RLock()
+	o, ok := templateOverlay[code]
+	hidden := templateHidden[code]
+	templateOverlayMu.RUnlock()
+	if ok {
+		o.Hidden = hidden
+		return o, true
+	}
+	spec, ok := documentTypeRegistry[code]
+	spec.Hidden = hidden
+	return spec, ok
+}
+
+// builtinDocumentTypeSpec — шаблон из кода без учёта настроек.
+func builtinDocumentTypeSpec(code string) (DocumentTypeSpec, bool) {
+	spec, ok := documentTypeRegistry[code]
 	return spec, ok
 }

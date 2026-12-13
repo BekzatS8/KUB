@@ -1594,3 +1594,19 @@ func (h *SiteIntegrationHandler) ClientTickets(c *gin.Context) {
 	linked, _ := h.repo.IsSiteContact(c.Request.Context(), id)
 	c.JSON(http.StatusOK, gin.H{"data": list, "site_linked": linked})
 }
+
+// GET /site-tickets/requests?q=&page=&size= — заявки с сайта (замечания 13.12.2026).
+func (h *SiteIntegrationHandler) StaffLeadRequests(c *gin.Context) {
+	f, ok := h.staffFilter(c)
+	if !ok {
+		return
+	}
+	page, size := normalizedPageAndSize(c)
+	list, total, err := h.repo.ListLeadRequestsForStaff(c.Request.Context(), f, c.Query("q"), size, offsetFromPage(page, size))
+	if err != nil {
+		log.Printf("[site] lead requests: %v", err)
+		internalError(c, "failed to load site requests")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": list, "total": total, "page": page, "size": size})
+}

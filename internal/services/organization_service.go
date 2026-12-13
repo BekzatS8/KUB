@@ -8,6 +8,7 @@ import (
 type OrganizationService interface {
 	Get() (*models.Organization, error)
 	Update(req *models.UpdateOrganizationRequest) (*models.Organization, error)
+	SetLogoKey(key string) error
 }
 
 type organizationService struct{ repo repositories.OrganizationRepository }
@@ -22,4 +23,8 @@ func (s *organizationService) Get() (*models.Organization, error) {
 
 func (s *organizationService) Update(req *models.UpdateOrganizationRequest) (*models.Organization, error) {
 	return s.repo.Update(req)
+}
+
+func (s *organizationService) SetLogoKey(key string) error {
+	return s.repo.SetLogoKey(key)
 }

@@ -69,7 +69,7 @@ var Roles = map[int]RoleMeta{
 		ID:             RoleVisa,
 		Code:           "visa",
 		LegacyName:     "visa",
-		DisplayName:    "Отдел сопровождения",
+		DisplayName:    "Отдел сопровождения клиентов (ОСК)",
 		IsBusinessRole: true,
 	},
 	RolePartner: {

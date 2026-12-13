@@ -43,6 +43,11 @@ type Generator interface {
 type DocxGenerator struct {
 	RootDir            string // корень, куда складывать готовые файлы, напр. "files"
 	TemplatesDir       string // где лежат шаблоны .docx, напр. "assets/templates/docx"
+	// UploadedTemplatesDir — шаблоны, загруженные из настроек CRM (замечания
+	// 13.12.2026). Каталог assets в образе только для чтения, поэтому
+	// загруженные бланки лежат отдельно; имена у них свои (uploaded_*.docx) и
+	// со встроенными не пересекаются.
+	UploadedTemplatesDir string
 	LibreOfficeBinary  string // путь к soffice, напр. "libreoffice" или "soffice"
 	LibreOfficeEnabled bool
 	StrictPlaceholders bool
@@ -67,6 +72,18 @@ func NewDocxGenerator(rootDir, templatesDir string, enableLibreOffice bool, libr
 	}
 }
 
+// templatePath — путь к шаблону: сначала среди загруженных, потом встроенные.
+func (g *DocxGenerator) templatePath(templateName string) string {
+	base := filepath.Base(templateName)
+	if g.UploadedTemplatesDir != "" {
+		p := filepath.Join(g.UploadedTemplatesDir, base)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return filepath.Join(g.TemplatesDir, base)
+}
+
 func (g *DocxGenerator) SetStrictPlaceholders(strict bool) {
 	g.StrictPlaceholders = strict
 }
@@ -79,7 +96,7 @@ func (g *DocxGenerator) TemplatePlaceholderKeys(templateName string) ([]string, 
 	if templateName == "" {
 		return nil, fmt.Errorf("empty template name")
 	}
-	tmplPath := filepath.Join(g.TemplatesDir, filepath.Base(templateName))
+	tmplPath := g.templatePath(templateName)
 	if _, err := os.Stat(tmplPath); err != nil {
 		return nil, fmt.Errorf("template not found: %s: %w", tmplPath, err)
 	}
@@ -96,7 +113,7 @@ func (g *DocxGenerator) RenderDocxToBytes(templateName string, placeholders map[
 	if templateName == "" {
 		return nil, fmt.Errorf("empty template name")
 	}
-	tmplPath := filepath.Join(g.TemplatesDir, filepath.Base(templateName))
+	tmplPath := g.templatePath(templateName)
 	if _, err := os.Stat(tmplPath); err != nil {
 		return nil, fmt.Errorf("template not found: %s: %w", tmplPath, err)
 	}
@@ -130,7 +147,7 @@ func (g *DocxGenerator) GenerateDocxAndPDF(
 	baseFilename = filepath.Base(baseFilename)
 
 	// 1. Путь к шаблону
-	tmplPath := filepath.Join(g.TemplatesDir, templateName)
+	tmplPath := g.templatePath(templateName)
 	if _, err := os.Stat(tmplPath); err != nil {
 		return "", "", fmt.Errorf("template not found: %s: %w", tmplPath, err)
 	}

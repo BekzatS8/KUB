@@ -28,6 +28,11 @@ type ClientListFilter struct {
 	// branch (branch_id IS NULL) — «общий пул», виден всем филиалам (Instagram и
 	// т.п., обратная связь заказчика 22.08.2026).
 	IncludeNullBranch bool
+	// HideSitePending — не показывать карточки, созданные по заявке с сайта,
+	// пока по клиенту нет сделки (замечание 13.12.2026: «в клиенты добавляем
+	// только когда подписываем договор»). Карточка нужна кабинету сайта,
+	// поэтому она остаётся в базе, но в разделе «Клиенты» не видна.
+	HideSitePending bool
 }
 
 type clientRowScanner interface{ Scan(dest ...any) error }
@@ -733,6 +738,7 @@ func (r *ClientRepository) listWithFilterAndArchiveScope(ownerID *int, forcedTyp
 	query := clientSelect + fmt.Sprintf(` WHERE %s ORDER BY %s %s LIMIT $%d OFFSET $%d`, where, sortExpr, sortOrder, len(args)-1, len(args))
 	clients, err := r.queryMany(query, args...)
 	if err == nil {
+		r.fillBranchNames(clients)
 		return clients, nil
 	}
 	primaryLabel := "list clients primary query"
@@ -833,6 +839,13 @@ func buildClientListWhere(ownerID *int, forcedType string, filter ClientListFilt
 			}
 			conditions = append(conditions, "("+cond+")")
 		}
+	}
+
+	if filter.HideSitePending {
+		conditions = append(conditions, `NOT EXISTS (
+			SELECT 1 FROM site_contacts sc
+			WHERE sc.client_id = c.id AND sc.created_by_site
+			  AND NOT EXISTS (SELECT 1 FROM deals sd WHERE sd.client_id = c.id AND sd.deleted_at IS NULL))`)
 	}
 
 	if filter.HasDeals != nil {
@@ -959,4 +972,30 @@ func clientSearchPhoneDigits(word string) []string {
 		return []string{d, "7" + d[1:]}
 	}
 	return []string{d}
+}
+
+// fillBranchNames — название филиала для колонки «Филиал» в списке клиентов
+// (замечания 13.12.2026). Филиалов единицы, поэтому одним запросом.
+func (r *ClientRepository) fillBranchNames(clients []*models.Client) {
+	if len(clients) == 0 {
+		return
+	}
+	rows, err := r.db.Query(`SELECT id, name FROM branches`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	names := map[int]string{}
+	for rows.Next() {
+		var id int
+		var name string
+		if rows.Scan(&id, &name) == nil {
+			names[id] = name
+		}
+	}
+	for _, c := range clients {
+		if c != nil && c.BranchID != nil {
+			c.BranchName = names[*c.BranchID]
+		}
+	}
 }

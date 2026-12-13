@@ -309,6 +309,14 @@ func Run() {
 		cfg.LibreOffice.Binary,
 	)
 
+	// Шаблоны документов клиентов из настроек (замечания 13.12.2026): бланки в
+	// хранилище, для генерации — в каталоге files (assets в образе только для чтения).
+	docxGen.UploadedTemplatesDir = filepath.Join(cfg.Files.RootDir, "templates", "clients")
+	clientTemplates := services.NewClientTemplateLibrary(db, fileStore, docxGen.UploadedTemplatesDir)
+	if err := clientTemplates.Load(context.Background()); err != nil {
+		log.Printf("[BOOT] client templates: %v", err)
+	}
+
 	excelGen := xlsx.NewExcelGenerator(cfg.Files.RootDir, cfg.Templates.XlsxDir, cfg.LibreOffice.Enable, cfg.LibreOffice.Binary)
 	docxGen.SetStrictPlaceholders(cfg.Documents.StrictPlaceholders)
 	excelGen.SetStrictPlaceholders(cfg.Documents.StrictPlaceholders)
@@ -712,6 +720,9 @@ func Run() {
 		Mail:      newMailHandler(db, jwtSecret),
 		Analytics: handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db)),
 		Site:      siteHandler,
+		Settings:  handlers.NewSettingsExtrasHandler(db, fileStore, orgService),
+		Templates: handlers.NewClientTemplatesHandler(clientTemplates,
+			repositories.NewDocumentTemplateDepartmentRepository(db), cfg.Templates.DocxDir),
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
 		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
 		Employees: handlers.NewEmployeeHandler(services.NewEmployeeService(

@@ -75,3 +75,5 @@ func TestGetPublicContactsNoJWT(t *testing.T) {
 	}
 }
 
+
+func (s *stubOrgService) SetLogoKey(_ string) error { return nil }

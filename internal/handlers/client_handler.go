@@ -1262,6 +1262,7 @@ func clientListFilterFromQuery(c *gin.Context) (repositories.ClientListFilter, e
 		}
 		filter.HasDeals = &hasDeals
 	}
+	filter.HideSitePending = c.Query("hide_site_pending") == "1" || c.Query("hide_site_pending") == "true"
 	filter.DealStatusGroup = strings.ToLower(strings.TrimSpace(c.Query("deal_status_group")))
 	if filter.DealStatusGroup != "" && filter.DealStatusGroup != "active" && filter.DealStatusGroup != "completed" && filter.DealStatusGroup != "closed" && filter.DealStatusGroup != "all" {
 		return repositories.ClientListFilter{}, errors.New("Некорректный фильтр статуса сделок")

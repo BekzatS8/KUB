@@ -378,3 +378,121 @@ func contentDisposition(disposition, name string) string {
 	}, name)
 	return disposition + `; filename="` + ascii + `"; filename*=UTF-8''` + url.PathEscape(name)
 }
+
+// DELETE /employees/:id/photo
+func (h *EmployeeHandler) DeletePhoto(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	if err := h.svc.DeletePhoto(c.Request.Context(), id, roleID); err != nil {
+		writeEmployeeError(c, err, "Failed to delete photo")
+		return
+	}
+	e, _ := h.svc.Get(c.Request.Context(), id, roleID)
+	c.JSON(http.StatusOK, e)
+}
+
+func employeeFileID(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("fileId"), 10, 64)
+	if err != nil || id <= 0 {
+		badRequest(c, "Invalid file id")
+		return 0, false
+	}
+	return id, true
+}
+
+// GET /employees/:id/files
+func (h *EmployeeHandler) ListFiles(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	items, err := h.svc.ListFiles(c.Request.Context(), id, roleID)
+	if err != nil {
+		writeEmployeeError(c, err, "Failed to list files")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+// POST /employees/:id/files (multipart: file, category, title)
+func (h *EmployeeHandler) UploadFile(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	fh, err := c.FormFile("file")
+	if err != nil {
+		badRequest(c, "Файл не передан")
+		return
+	}
+	f, err := fh.Open()
+	if err != nil {
+		badRequest(c, "Не удалось прочитать файл")
+		return
+	}
+	defer f.Close()
+	content, err := io.ReadAll(io.LimitReader(f, 25<<20+1))
+	if err != nil {
+		badRequest(c, "Не удалось прочитать файл")
+		return
+	}
+	userID, roleID := getUserAndRole(c)
+	item, err := h.svc.UploadFile(c.Request.Context(), id, c.PostForm("category"), c.PostForm("title"), fh.Filename,
+		fh.Header.Get("Content-Type"), content, userID, roleID)
+	if err != nil {
+		writeEmployeeError(c, err, "Failed to upload file")
+		return
+	}
+	c.JSON(http.StatusCreated, item)
+}
+
+// GET /employees/:id/files/:fileId?download=1
+func (h *EmployeeHandler) FileContent(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	fileID, ok := employeeFileID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	f, r, err := h.svc.OpenFile(c.Request.Context(), id, fileID, roleID)
+	if err != nil {
+		writeEmployeeError(c, err, "Failed to open file")
+		return
+	}
+	defer r.Close()
+	ct := f.MimeType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	disposition := "inline"
+	if c.Query("download") == "1" {
+		disposition = "attachment"
+	}
+	c.Header("Content-Disposition", disposition+"; filename*=UTF-8''"+url.PathEscape(f.OriginalName))
+	c.DataFromReader(http.StatusOK, -1, ct, r, nil)
+}
+
+// DELETE /employees/:id/files/:fileId
+func (h *EmployeeHandler) DeleteFile(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	fileID, ok := employeeFileID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	if err := h.svc.DeleteFile(c.Request.Context(), id, fileID, roleID); err != nil {
+		writeEmployeeError(c, err, "Failed to delete file")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
