@@ -180,10 +180,10 @@ func buildClientPlaceholders(
 
 	// ================== ДАТЫ ДОКУМЕНТА ==================
 	// базовая дата документа — "сейчас"
-	ph["DOC_DATE"] = now.Format("02.01.2006")                // 07.12.2025
-	ph["DOC_DATE_DAY"] = now.Format("02")                    // "07"
-	ph["DOC_DATE_MONTH_NUM"] = now.Format("01")              // "12"
-	ph["DOC_DATE_YEAR"] = now.Format("2006")                 // "2025"
+	ph["DOC_DATE"] = now.Format("02.01.2006")                   // 07.12.2025
+	ph["DOC_DATE_DAY"] = now.Format("02")                       // "07"
+	ph["DOC_DATE_MONTH_NUM"] = now.Format("01")                 // "12"
+	ph["DOC_DATE_YEAR"] = now.Format("2006")                    // "2025"
 	ph["DOC_DATE_MONTH_TEXT"] = ruMonthGenitive(now.Month())    // "декабря"
 	ph["DOC_DATE_MONTH_TEXT_KZ"] = kzMonthGenitive(now.Month()) // "желтоқсанның"
 
@@ -698,6 +698,9 @@ func ensureContractDatePlaceholders(ph map[string]string) {
 	}
 	if strings.TrimSpace(ph["CONTRACT_MONTH_TEXT"]) == "" {
 		ph["CONTRACT_MONTH_TEXT"] = ruMonthGenitive(tm.Month())
+	}
+	if strings.TrimSpace(ph["CONTRACT_MONTH_TEXT_KZ"]) == "" {
+		ph["CONTRACT_MONTH_TEXT_KZ"] = kzMonthGenitive(tm.Month())
 	}
 	if strings.TrimSpace(ph["CONTRACT_YEAR"]) == "" {
 		ph["CONTRACT_YEAR"] = tm.Format("2006")
@@ -1335,6 +1338,101 @@ func applyUKABYPlaceholders(docType string, ph map[string]string) {
 	// он появляется только парой строк выше. Без этого казахская часть договора
 	// уходила бы с пустой предоплатой и падала на strict-проверке.
 	buildKZTextPlaceholders(ph)
+}
+
+// prepaymentShare — доля первого платежа по графику договора. Если взнос в
+// сделке не указан, в договор с графиком платежей идёт первый платёж по
+// графику, а не вся сумма (вся сумма — только для договора 100%).
+func prepaymentShare(docType string) int {
+	switch docType {
+	case "contract_paid_50_50_ru":
+		return 50
+	case "contract_ukaby_30_35_35":
+		return 30
+	case "contract_paid_25x4":
+		return 25
+	}
+	return 0
+}
+
+// applyManualFieldPlaceholders — поля, которые менеджер вводит сам в окне
+// создания документа (бланки 14.12.2026): даты приходят из календаря как
+// ГГГГ-ММ-ДД и пишутся словами, суммы — цифрами и прописью.
+func applyManualFieldPlaceholders(ph map[string]string) {
+	for _, k := range []string{"PAUSE_START_DATE_TEXT", "PAUSE_END_DATE_TEXT", "APPOINTMENT_DATE_TEXT", "RETURN_DATE_TEXT"} {
+		raw := strings.TrimSpace(ph[k])
+		if raw == "" || strings.Contains(raw, "«") {
+			continue
+		}
+		if tm, ok := parseFlexibleDate(raw); ok {
+			ph[k] = fmt.Sprintf("«%02d» %s %d года", tm.Day(), ruMonthGenitive(tm.Month()), tm.Year())
+		}
+	}
+	for _, base := range []string{"PAYMENT_AMOUNT", "CASH_AMOUNT", "TRANSFER_AMOUNT"} {
+		raw := strings.TrimSpace(ph[base+"_NUM"])
+		if raw == "" {
+			continue
+		}
+		tenge, tiyn, formatted, err := NormalizeMoney(raw)
+		if err != nil {
+			continue
+		}
+		ph[base+"_NUM"] = formatted
+		if strings.TrimSpace(ph[base+"_TEXT"]) == "" {
+			ph[base+"_TEXT"] = amountToRuWords(tenge, tiyn)
+		}
+	}
+	if strings.TrimSpace(ph["PAUSE_DAYS_TEXT"]) == "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(ph["PAUSE_DAYS"])); err == nil && n > 0 {
+			ph["PAUSE_DAYS_TEXT"] = numToRuWordsInt(int64(n))
+		}
+	}
+}
+
+// handwrittenBlank — черта на месте поля, которое осталось пустым: документ
+// печатают, и пустое место дописывают от руки.
+func handwrittenBlank(key string) string {
+	switch {
+	case strings.HasSuffix(key, "_DAY"), strings.HasSuffix(key, "_HOUR"), strings.HasSuffix(key, "_MINUTE"):
+		return "____"
+	case strings.HasSuffix(key, "_YEAR"):
+		return "______"
+	case strings.HasSuffix(key, "_NUMBER"):
+		return "__________"
+	}
+	return "____________________"
+}
+
+var reasonFlagKeyRE = regexp.MustCompile(`_R\d+$`)
+
+// fillHandwrittenBlanks подставляет черты вместо пустых полей шаблона.
+// KEY__LINE — дополнительная строка под ответ: пустая, если KEY заполнен,
+// иначе черта.
+func fillHandwrittenBlanks(ph map[string]string, templateKeys []string) {
+	// строки KEY__LINE решаются по исходным значениям — до того, как пустой
+	// KEY станет чертой
+	filled := make(map[string]bool, len(templateKeys))
+	for _, k := range templateKeys {
+		if base, ok := strings.CutSuffix(k, "__LINE"); ok {
+			filled[k] = strings.TrimSpace(ph[base]) != ""
+		}
+	}
+	for _, k := range templateKeys {
+		if _, ok := strings.CutSuffix(k, "__LINE"); ok {
+			if filled[k] {
+				ph[k] = ""
+			} else {
+				ph[k] = "________________________________________"
+			}
+			continue
+		}
+		if reasonFlagKeyRE.MatchString(k) {
+			continue
+		}
+		if strings.TrimSpace(ph[k]) == "" {
+			ph[k] = handwrittenBlank(k)
+		}
+	}
 }
 
 // applyUKABY303535Placeholders adds 30%/35%/35% payment split placeholders.

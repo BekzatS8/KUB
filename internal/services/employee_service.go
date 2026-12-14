@@ -37,6 +37,28 @@ type EmployeeService struct {
 	officeBin   string
 	now         func() time.Time
 	displayZone *time.Location
+	// builtinDir — папка встроенных кадровых шаблонов (assets/templates/hr):
+	// шаблоны с ключом файла builtin/hr/… читаются оттуда, а не из хранилища.
+	builtinDir string
+}
+
+// builtinTemplatePrefix — ключ файла встроенного шаблона (миграция 119).
+const builtinTemplatePrefix = "builtin/hr/"
+
+// SetBuiltinTemplatesDir задаёт папку встроенных кадровых шаблонов.
+func (s *EmployeeService) SetBuiltinTemplatesDir(dir string) { s.builtinDir = dir }
+
+// openTemplateFile открывает файл шаблона: встроенный — из папки приложения,
+// загруженный — из хранилища.
+func (s *EmployeeService) openTemplateFile(ctx context.Context, key string) (io.ReadCloser, error) {
+	if name, ok := strings.CutPrefix(key, builtinTemplatePrefix); ok {
+		if s.builtinDir == "" || name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+			return nil, ErrNotFound
+		}
+		return os.Open(filepath.Join(s.builtinDir, name))
+	}
+	r, _, err := s.store.Open(ctx, key)
+	return r, err
 }
 
 // EmployeeDocSigner — отправка документа на подпись (DocumentSigningConfirmationService).
@@ -404,9 +426,18 @@ func (s *EmployeeService) OpenTemplate(ctx context.Context, id, roleID int) (io.
 	if t == nil {
 		return nil, "", ErrNotFound
 	}
-	r, _, err := s.store.Open(ctx, t.FileKey)
+	f, err := s.openTemplateFile(ctx, t.FileKey)
 	if err != nil {
 		return nil, "", ErrNotFound
+	}
+	r, ok := f.(io.ReadSeekCloser)
+	if !ok {
+		data, readErr := io.ReadAll(f)
+		_ = f.Close()
+		if readErr != nil {
+			return nil, "", readErr
+		}
+		r = templateReader{bytes.NewReader(data)}
 	}
 	name := t.OriginalName
 	if name == "" {
@@ -455,11 +486,44 @@ func formatSalary(v float64) string {
 	return b.String()
 }
 
+type templateReader struct{ *bytes.Reader }
+
+func (templateReader) Close() error { return nil }
+
+// setDateParts — части даты для бланков «__» ____ 20__: день, месяц по-русски
+// и по-казахски, год. Пустая дата — пустые части (печатаются чертой).
+func setDateParts(ph map[string]string, prefix string, t time.Time, ok bool) {
+	if !ok {
+		for _, k := range []string{"_DAY", "_MONTH_TEXT", "_MONTH_TEXT_KZ", "_YEAR"} {
+			ph[prefix+k] = ""
+		}
+		return
+	}
+	ph[prefix+"_DAY"] = t.Format("02")
+	ph[prefix+"_MONTH_TEXT"] = ruMonthsGenitive[t.Month()-1]
+	ph[prefix+"_MONTH_TEXT_KZ"] = kzMonthGenitive(t.Month())
+	ph[prefix+"_YEAR"] = t.Format("2006")
+}
+
 // EmployeePlaceholders — подстановки в шаблон: данные сотрудника и дата
-// документа. Набор совпадает со списком на странице шаблонов.
+// документа. Набор совпадает со списком на странице шаблонов. Поле, которого
+// нет в карточке сотрудника (номер трудового договора, дата увольнения),
+// печатается чертой — его дописывают от руки.
 func (s *EmployeeService) EmployeePlaceholders(e *models.Employee) map[string]string {
+	ph := s.employeePlaceholderValues(e)
+	for k, v := range ph {
+		if strings.TrimSpace(v) == "" {
+			ph[k] = handwrittenBlank(k)
+		}
+	}
+	return ph
+}
+
+func (s *EmployeeService) employeePlaceholderValues(e *models.Employee) map[string]string {
 	now := s.now().In(s.displayZone)
-	return map[string]string{
+	ln, fn, mn := splitFIO(e.FullName)
+	salary := int64(math.Round(e.Salary))
+	ph := map[string]string{
 		"FULL_NAME":     e.FullName,
 		"IIN":           e.IIN,
 		"BIRTH_DATE":    formatRuDate(e.BirthDate),
@@ -468,14 +532,27 @@ func (s *EmployeeService) EmployeePlaceholders(e *models.Employee) map[string]st
 		"EMAIL":         e.Email,
 		"POSITION":      e.Position,
 		"SALARY":        formatSalary(e.Salary),
-		"SALARY_WORDS":  amountToRuWords(int64(math.Round(e.Salary)), 0),
+		"SALARY_WORDS":  amountToRuWords(salary, 0),
 		"HIRE_DATE":     formatRuDate(e.HiredAt),
 		"ID_NUMBER":     e.IDDocNumber,
 		"ID_ISSUE_DATE": formatRuDate(e.IDDocIssuedAt),
 		"ID_ISSUED_BY":  e.IDDocIssuedBy,
 		"DOC_DATE":      now.Format("02.01.2006"),
 		"DOC_DATE_TEXT": fmt.Sprintf("«%02d» %s %d г.", now.Day(), ruMonthsGenitive[now.Month()-1], now.Year()),
+
+		"FULL_NAME_SHORT":       buildShortName(ln, fn, mn),
+		"SALARY_WORDS_KZ":       amountToKzWords(salary, 0),
+		"LABOR_CONTRACT_NUMBER": "",
 	}
+	if salary <= 0 {
+		ph["SALARY"], ph["SALARY_WORDS"], ph["SALARY_WORDS_KZ"] = "", "", ""
+	}
+	setDateParts(ph, "DOC_DATE", now, true)
+	hired, ok := parseDate(e.HiredAt)
+	setDateParts(ph, "HIRE_DATE", hired, ok)
+	fired, ok := parseDate(e.FiredAt)
+	setDateParts(ph, "FIRE_DATE", fired, ok)
+	return ph
 }
 
 func (s *EmployeeService) ListDocuments(ctx context.Context, employeeID, roleID int) ([]*models.EmployeeDocument, error) {
@@ -541,7 +618,7 @@ func (s *EmployeeService) renderTemplate(ctx context.Context, t *models.HRTempla
 	}
 	defer os.RemoveAll(tmpDir)
 
-	src, _, err := s.store.Open(ctx, t.FileKey)
+	src, err := s.openTemplateFile(ctx, t.FileKey)
 	if err != nil {
 		return "", "", fmt.Errorf("open template: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"mime/multipart"
 	"os"
 	"os/exec"
@@ -526,6 +527,35 @@ var previewFieldLabels = map[string]string{
 	"DOC_DATE_MONTH_TEXT":       "месяц",
 	"DOC_DATE_MONTH_TEXT_KZ":    "ай",
 	"CONTRACT_MONTH_TEXT":       "месяц",
+	"CONTRACT_MONTH_TEXT_KZ":    "ай",
+	"PAUSE_REASON_TEXT":         "причина паузы",
+	"REFUND_REASON_TEXT":        "причина возврата",
+	"CANCEL_OTHER_TEXT":         "иная причина",
+	"COURSE_LANGUAGE":           "язык",
+	"COURSE_NAME":               "курс / уровень",
+	"COURSE_HOURS":              "часов",
+	"COURSE_MONTHS":             "месяцев",
+	"COURSE_GROUP_SIZE":         "человек в группе",
+	"COURSE_NOTICE_HOURS":       "часов",
+	"COURSE_TOTAL_KZT_TEXT_KZ":  "курс құны жазбаша",
+	"PAYER_FULL_NAME":           "ФИО плательщика",
+	"PAYER_IIN":                 "ИИН плательщика",
+	"PAYER_ID_NUMBER":           "номер удостоверения",
+	"PAYER_ID_ISSUED_BY":        "кем выдано",
+	"PAYER_ADDRESS":             "адрес плательщика",
+	"PAYER_PHONE":               "телефон плательщика",
+	"PAYMENT_AMOUNT_NUM":        "сумма оплаты",
+	"PAYMENT_AMOUNT_TEXT":       "сумма оплаты прописью",
+	"TRANSFER_AMOUNT_NUM":       "сумма переноса",
+	"TRANSFER_AMOUNT_TEXT":      "сумма переноса прописью",
+	"CASH_AMOUNT_NUM":           "сумма",
+	"CASH_AMOUNT_TEXT":          "сумма прописью",
+	"LENDER_FULL_NAME":          "от кого получены деньги",
+	"LENDER_IIN":                "ИИН",
+	"RETURN_DATE_TEXT":          "дата возврата",
+	"RETURN_HOUR":               "ЧЧ",
+	"RETURN_MINUTE":             "ММ",
+	"CLIENT_ID_NUMBER":          "номер удостоверения",
 }
 
 // docxPreviewer — часть DocxGen, нужная для предпросмотра. Отдельный интерфейс,
@@ -553,7 +583,9 @@ func (s *DocumentService) PreviewTemplate(docType string) ([]byte, string, error
 	}
 	ph := make(map[string]string, len(keys))
 	for _, k := range keys {
-		if label, ok := previewFieldLabels[k]; ok {
+		if strings.HasSuffix(k, "__LINE") {
+			ph[k] = ""
+		} else if label, ok := previewFieldLabels[k]; ok {
 			ph[k] = label
 		} else {
 			ph[k] = k
@@ -2042,6 +2074,9 @@ func (s *DocumentService) CreateDocumentFromClient(
 
 	now := time.Now()
 	dealExtra := buildDealExtraFallback(deal)
+	if share := prepaymentShare(docType); share > 0 && deal != nil && deal.Prepayment <= 0 && deal.Amount > 0 {
+		dealExtra["PREPAY_AMOUNT_NUM"] = strconv.FormatFloat(math.Round(deal.Amount*float64(share))/100, 'f', 2, 64)
+	}
 	mergedExtra := mergeExtra(dealExtra, extra)
 	selectedTemplate := selectTemplateForClient(spec, client)
 
@@ -2050,6 +2085,7 @@ func (s *DocumentService) CreateDocumentFromClient(
 
 	applyReasonCheckboxes(docType, mergedExtra, placeholders)
 	applyUKABYPlaceholders(docType, placeholders)
+	applyManualFieldPlaceholders(placeholders)
 	if spec.Uploaded {
 		// Бланк загружен из настроек: поля, которых CRM не знает, менеджер
 		// вводит в окне создания; незаполненные остаются пустыми, а не
@@ -2066,6 +2102,14 @@ func (s *DocumentService) CreateDocumentFromClient(
 	missing := append(missingClient, validateRequiredByPlaceholders(required, placeholders)...)
 	if len(missing) > 0 {
 		return nil, &DocumentMissingFieldsError{Scope: docType, Fields: missing}
+	}
+	// Пустые поля бланка печатаются чертой — их дописывают от руки.
+	if spec.Format != DocumentFormatXLSX {
+		if gen, ok := s.DocxGen.(docxPreviewer); ok && s.DocxGen != nil {
+			if keys, err := gen.TemplatePlaceholderKeys(selectedTemplate); err == nil {
+				fillHandwrittenBlanks(placeholders, keys)
+			}
+		}
 	}
 
 	// базовое имя файла без расширения

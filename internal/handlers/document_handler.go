@@ -45,10 +45,9 @@ type DocumentHandler struct {
 //   - Для всех doc_type обязательны базовые поля клиента и deal contract_number.
 //   - Для legal клиента дополнительно проверяются company/signer поля и,
 //     для contract-подобных шаблонов, банковские реквизиты.
-//   - Дополнительно обязательные поля extra по doc_type:
-//   - cancel_appointment: reason_code
-//   - refund_application: reason_code
-//   - pause_application: reason_code
+//   - Поля, которые менеджер вводит сам (срок паузы, данные плательщика,
+//     сумма наличными и т.п.), перечислены в ask_keys у /documents/types;
+//     незаполненное поле печатается в документе чертой.
 //
 // - Остальные extra-поля зависят от doc_type и перечислены в internal/services/document_registry.go (ExtraKeys).
 type createFromClientRequest struct {

@@ -66,12 +66,19 @@ var documentTypeRegistry = map[string]DocumentTypeSpec{
 	// Поля, которые нельзя вывести из карточки клиента и сделки (срок паузы,
 	// дата записи в консульство, дата основного договора), объявлены в ExtraKeys —
 	// менеджер вводит их в диалоге генерации.
+	//
+	// 14.12.2026 бланки заменены редакцией отделов продаж и сопровождения
+	// (архив CRM.zip). Добавлены договор 25% ×4, заявление об оплате третьим
+	// лицом и расписка о получении и возврате денег для справки. Поля, которые
+	// менеджер вводит сам, перечислены через ask(...): окно создания документа
+	// показывает их. Пустое поле печатается чертой — его дописывают от руки.
 
 	// ── Договоры (двуязычные, рус/каз) ──
 	"contract_paid_50_50_ru":    mkDocxWithLegal("contract_paid_50_50_ru", "Договор 50% + 50%", "contract_paid_50_50_ru.docx", "contract_paid_50_50_ru.docx", baseRequired(), extraKeys(optionalDealFallback("PREPAYMENT_NUM"), optionalDealFallback("PREPAYMENT_WORDS"), optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), map[string]string{"PREPAYMENT_NUM": "225000", "PREPAYMENT_WORDS": "Двести двадцать пять тысяч"}),
 	"contract_paid_full_ru":     mkDocxWithLegal("contract_paid_full_ru", "Договор 100%", "contract_paid_full_ru.docx", "contract_paid_full_ru.docx", baseRequired(), extraKeys(optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil),
 	"contract_ukaby_30_35_35":   mkDocxWithLegal("contract_ukaby_30_35_35", "Договор 30% + 35% + 35%", "contract_ukaby_30_35_35.docx", "contract_ukaby_30_35_35.docx", baseRequired(), extraKeys(optionalDealFallback("PREPAYMENT_NUM"), optionalDealFallback("PREPAYMENT_WORDS"), optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT"), optional("PAYMENT_35_DAY15"), optional("PAYMENT_35_DAY30")), map[string]string{"CONTRACT_NUMBER": "KUB-000001"}),
-	"contract_language_courses": mkDocxWithLegal("contract_language_courses", "Договор на обучение", "contract_language_courses.docx", "contract_language_courses.docx", baseRequired(), extraKeys(optional("COURSE_NAME"), optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), map[string]string{"COURSE_NAME": "General English"}),
+	"contract_paid_25x4":        mkDocxWithLegal("contract_paid_25x4", "Договор 25% + 25% + 25% + 25%", "contract_paid_25x4.docx", "contract_paid_25x4.docx", baseRequired(), extraKeys(optionalDealFallback("PREPAYMENT_NUM"), optionalDealFallback("PREPAYMENT_WORDS"), optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil),
+	"contract_language_courses": ask(mkDocxWithLegal("contract_language_courses", "Договор на обучение", "contract_language_courses.docx", "contract_language_courses.docx", baseRequired(), extraKeys(optional("COURSE_NAME"), optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), map[string]string{"COURSE_NAME": "General English"}), "COURSE_LANGUAGE", "COURSE_NAME", "COURSE_HOURS", "COURSE_MONTHS", "COURSE_GROUP_SIZE", "COURSE_NOTICE_HOURS"),
 
 	// ── Допсоглашения ──
 	// MAIN_CONTRACT_* — реквизиты основного договора; при пустом значении
@@ -80,19 +87,23 @@ var documentTypeRegistry = map[string]DocumentTypeSpec{
 	"addendum_k01_korea":     mkDocx("addendum_k01_korea", "Доп. соглашение К-01 (Корея)", "addendum_k01_korea.docx", baseRequired(), extraKeys(optionalDealFallback("MAIN_CONTRACT_NUMBER"), optionalDealFallback("MAIN_CONTRACT_DATE_TEXT"), optional("ADDENDUM_NUMBER"), optional("ADDENDUM_DATE_TEXT"), optional("KOREA_ADDITIONAL_PAYMENT"), optional("KOREA_ADDITIONAL_PAYMENT_TEXT"), optional("KOREA_BASE_PAYMENT"), optional("KOREA_BASE_PAYMENT_TEXT")), map[string]string{"ADDENDUM_NUMBER": "К-01", "KOREA_ADDITIONAL_PAYMENT": "1 600 000.00", "KOREA_BASE_PAYMENT": "500 000.00"}),
 
 	// ── Расписки ──
-	"receipt_refund_full":    mkDocx("receipt_refund_full", "Расписка о получении полного возврата", "receipt_refund_full.docx", baseRequired(), extraKeys(optionalDealFallback("REFUND_AMOUNT_NUM"), optionalDealFallback("REFUND_AMOUNT_TEXT")), map[string]string{"REFUND_AMOUNT_NUM": "100000", "REFUND_AMOUNT_TEXT": "Сто тысяч тенге"}),
-	"receipt_refund_partial": mkDocx("receipt_refund_partial", "Расписка на частичный возврат", "receipt_refund_partial.docx", baseRequired(), extraKeys(optionalDealFallback("REFUND_AMOUNT_NUM"), optionalDealFallback("REFUND_AMOUNT_TEXT")), map[string]string{"REFUND_AMOUNT_NUM": "50000", "REFUND_AMOUNT_TEXT": "Пятьдесят тысяч тенге"}),
+	"receipt_refund_full":    ask(mkDocx("receipt_refund_full", "Расписка о получении полного возврата", "receipt_refund_full.docx", baseRequired(), extraKeys(optionalDealFallback("REFUND_AMOUNT_NUM"), optionalDealFallback("REFUND_AMOUNT_TEXT")), map[string]string{"REFUND_AMOUNT_NUM": "100000", "REFUND_AMOUNT_TEXT": "Сто тысяч тенге"}), "REFUND_AMOUNT_NUM"),
+	"receipt_refund_partial": ask(mkDocx("receipt_refund_partial", "Расписка на частичный возврат", "receipt_refund_partial.docx", baseRequired(), extraKeys(optionalDealFallback("REFUND_AMOUNT_NUM"), optionalDealFallback("REFUND_AMOUNT_TEXT")), map[string]string{"REFUND_AMOUNT_NUM": "50000", "REFUND_AMOUNT_TEXT": "Пятьдесят тысяч тенге"}), "REFUND_AMOUNT_NUM"),
+	// Клиент получает наличные для справки о деньгах и обязуется вернуть их к сроку.
+	"receipt_cash_loan": ask(mkDocx("receipt_cash_loan", "Расписка о получении и возврате денег (справка)", "receipt_cash_loan.docx", baseRequired(), nil, nil), "LENDER_FULL_NAME", "LENDER_IIN", "CASH_AMOUNT_NUM", "RETURN_DATE_TEXT", "RETURN_HOUR", "RETURN_MINUTE"),
 
 	// ── Заявления ──
-	"refund_application": mkDocx("refund_application", "Заявление на возврат", "refund_application.docx", baseRequired(), extraKeys(mandatory("reason_code"), optional("reason_codes"), optional("REFUND_REASON_TEXT"), optionalDealFallback("REFUND_AMOUNT_NUM"), optionalDealFallback("REFUND_AMOUNT_TEXT")), map[string]string{"reason_code": "R1", "reason_codes": "[\"R1\",\"R4\"]", "REFUND_REASON_TEXT": "Отказ в визе"}),
+	"refund_application": ask(mkDocx("refund_application", "Заявление на возврат", "refund_application.docx", baseRequired(), extraKeys(mandatory("reason_code"), optional("reason_codes"), optional("REFUND_REASON_TEXT"), optionalDealFallback("REFUND_AMOUNT_NUM"), optionalDealFallback("REFUND_AMOUNT_TEXT")), map[string]string{"reason_code": "R1", "reason_codes": "[\"R1\",\"R4\"]", "REFUND_REASON_TEXT": "Отказ в визе"}), "REFUND_REASON_TEXT"),
 	// PAUSE_DAYS / PAUSE_DAYS_TEXT и даты паузы менеджер вводит руками —
 	// из карточки клиента их не вывести.
-	"pause_application":    mkDocx("pause_application", "Заявление на паузу", "pause_application.docx", append(baseRequired(), DocumentFieldRequirement{Key: "reason_code", Scope: FieldScopeExtra, Required: true}), extraKeys(mandatory("reason_code"), optional("PAUSE_REASON_TEXT"), optional("PAUSE_FROM_DATE"), optional("PAUSE_TO_DATE"), optional("PAUSE_DAYS"), optional("PAUSE_DAYS_TEXT"), optional("PAUSE_START_DATE_TEXT"), optional("PAUSE_END_DATE_TEXT")), map[string]string{"reason_code": "R1", "PAUSE_REASON_TEXT": "По семейным обстоятельствам", "PAUSE_DAYS": "30", "PAUSE_DAYS_TEXT": "тридцать", "PAUSE_START_DATE_TEXT": "«01» августа 2026 года", "PAUSE_END_DATE_TEXT": "«30» августа 2026 года"}),
-	"termination_transfer": mkDocx("termination_transfer", "Заявление на расторжение и перенос", "termination_transfer.docx", baseRequired(), extraKeys(optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil),
+	"pause_application":    ask(mkDocx("pause_application", "Заявление на паузу", "pause_application.docx", baseRequired(), extraKeys(optional("reason_code"), optional("PAUSE_REASON_TEXT"), optional("PAUSE_FROM_DATE"), optional("PAUSE_TO_DATE"), optional("PAUSE_DAYS"), optional("PAUSE_DAYS_TEXT"), optional("PAUSE_START_DATE_TEXT"), optional("PAUSE_END_DATE_TEXT")), map[string]string{"reason_code": "R1", "PAUSE_REASON_TEXT": "По семейным обстоятельствам", "PAUSE_DAYS": "30", "PAUSE_DAYS_TEXT": "тридцать", "PAUSE_START_DATE_TEXT": "«01» августа 2026 года", "PAUSE_END_DATE_TEXT": "«30» августа 2026 года"}), "PAUSE_DAYS", "PAUSE_START_DATE_TEXT", "PAUSE_END_DATE_TEXT", "PAUSE_REASON_TEXT"),
+	"termination_transfer": ask(mkDocx("termination_transfer", "Заявление на расторжение и перенос", "termination_transfer.docx", baseRequired(), extraKeys(optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil), "TRANSFER_AMOUNT_NUM"),
 	"termination_waiver":   mkDocx("termination_waiver", "Заявление на расторжение", "termination_waiver.docx", baseRequired(), extraKeys(optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil),
 	// APPOINTMENT_DATE_TEXT — дата записи в консульство, вводится руками.
-	"cancel_appointment":            mkDocx("cancel_appointment", "Заявление об отмене записи", "cancel_appointment.docx", baseRequired(), extraKeys(mandatory("reason_code"), optional("reason_codes"), optional("CANCEL_REASON_TEXT"), optional("DESTINATION_PLACE"), optional("APPOINTMENT_DATE_TEXT"), optional("CANCEL_OTHER_TEXT")), map[string]string{"reason_code": "R1", "reason_codes": "[\"R1\",\"R4\"]", "DESTINATION_PLACE": "Консульство Республики Корея", "APPOINTMENT_DATE_TEXT": "«20» августа 2026 года"}),
+	"cancel_appointment":            ask(mkDocx("cancel_appointment", "Заявление об отмене записи", "cancel_appointment.docx", baseRequired(), extraKeys(mandatory("reason_code"), optional("reason_codes"), optional("CANCEL_REASON_TEXT"), optional("DESTINATION_PLACE"), optional("APPOINTMENT_DATE_TEXT"), optional("CANCEL_OTHER_TEXT")), map[string]string{"reason_code": "R1", "reason_codes": "[\"R1\",\"R4\"]", "DESTINATION_PLACE": "Консульство Республики Корея", "APPOINTMENT_DATE_TEXT": "«20» августа 2026 года"}), "DESTINATION_PLACE", "APPOINTMENT_DATE_TEXT", "CANCEL_OTHER_TEXT"),
 	"power_of_attorney_application": mkDocx("power_of_attorney_application", "Заявление на подачу по доверенности", "power_of_attorney_application.docx", baseRequired(), extraKeys(optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil),
+	// Оплата за клиента третьим лицом: данные плательщика и сумму вводит менеджер.
+	"third_party_payment": ask(mkDocx("third_party_payment", "Заявление на оплату третьим лицом за клиента", "third_party_payment.docx", baseRequired(), extraKeys(optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), nil), "PAYER_FULL_NAME", "PAYER_IIN", "PAYER_ID_NUMBER", "PAYER_ID_ISSUED_BY", "PAYER_ADDRESS", "PAYER_PHONE", "PAYMENT_AMOUNT_NUM"),
 
 	// ── Акты ──
 	"documents_handover_act": mkDocx("documents_handover_act", "Акт приёма-передачи документов", "documents_handover_act.docx", baseRequired(), extraKeys(optional("ACT_NUMBER"), optionalDealFallback("CONTRACT_NUMBER"), optionalDealFallback("CONTRACT_DATE_TEXT")), map[string]string{"ACT_NUMBER": "АКТ-000001"}),
@@ -108,6 +119,12 @@ func mkDocx(t, title, tpl string, req []DocumentFieldRequirement, extra []ExtraK
 		ex = map[string]string{}
 	}
 	return DocumentTypeSpec{DocType: t, TitleRU: title, Format: DocumentFormatDOCX, TemplateFile: tpl, RequiredFields: req, ExtraKeys: extra, ExampleExtra: ex, Placeholders: []string{}}
+}
+
+// ask — поля, которые менеджер вводит сам в окне создания документа.
+func ask(spec DocumentTypeSpec, keys ...string) DocumentTypeSpec {
+	spec.AskKeys = keys
+	return spec
 }
 
 func mkDocxWithLegal(t, title, tpl, legalTpl string, req []DocumentFieldRequirement, extra []ExtraKeySpec, ex map[string]string) DocumentTypeSpec {

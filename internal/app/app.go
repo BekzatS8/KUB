@@ -719,6 +719,11 @@ func Run() {
 	// Разделы ТЗ «доработки CRM КУБ» (ноябрь 2026) — после SetupRoutes, чтобы
 	// получить authMiddleware и ReadOnlyGuard.
 	calendarRepo := repositories.NewCalendarRepository(db)
+	employeeService := services.NewEmployeeService(
+		repositories.NewEmployeeRepository(db), fileStore, cfg.Files.RootDir, signConfirmService,
+		cfg.LibreOffice.Enable, cfg.LibreOffice.Binary)
+	// встроенные кадровые шаблоны лежат рядом с клиентскими: assets/templates/hr
+	employeeService.SetBuiltinTemplatesDir(filepath.Join(filepath.Dir(cfg.Templates.DocxDir), "hr"))
 	routes.RegisterExtraRoutes(router, routes.ExtraHandlers{
 		Mail:      newMailHandler(db, jwtSecret),
 		Analytics: handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db)),
@@ -729,9 +734,7 @@ func Run() {
 			repositories.NewDocumentTemplateDepartmentRepository(db), cfg.Templates.DocxDir),
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
 		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
-		Employees: handlers.NewEmployeeHandler(services.NewEmployeeService(
-			repositories.NewEmployeeRepository(db), fileStore, cfg.Files.RootDir, signConfirmService,
-			cfg.LibreOffice.Enable, cfg.LibreOffice.Binary)),
+		Employees: handlers.NewEmployeeHandler(employeeService),
 	})
 	log.Printf("[BOOT] routes mounted. Starting server...")
 
