@@ -598,6 +598,9 @@ func Run() {
 	auditSvc := services.NewAuditService(auditRepo)
 	telephonySvc.SetAuditService(auditSvc)
 	router.Use(audit.AuditMiddleware(auditSvc))
+	// Журнал событий Ленты (миграция 118): проставляет автора событиям.
+	activityHandler := handlers.NewActivityHandler(db)
+	router.Use(activityHandler.ClaimActor())
 	feedHandler := handlers.NewFeedHandler(auditSvc)
 
 	approvalSvc := services.NewUserApprovalService(userApprovalRepo, userService, authService, auditSvc)
@@ -721,6 +724,7 @@ func Run() {
 		Analytics: handlers.NewAnalyticsHandler(repositories.NewAnalyticsRepository(db)),
 		Site:      siteHandler,
 		Settings:  handlers.NewSettingsExtrasHandler(db, fileStore, orgService),
+		Activity:  activityHandler,
 		Templates: handlers.NewClientTemplatesHandler(clientTemplates,
 			repositories.NewDocumentTemplateDepartmentRepository(db), cfg.Templates.DocxDir),
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),

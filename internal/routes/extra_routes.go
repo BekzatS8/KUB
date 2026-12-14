@@ -19,6 +19,7 @@ type ExtraHandlers struct {
 	Site      *handlers.SiteIntegrationHandler
 	Settings  *handlers.SettingsExtrasHandler
 	Templates *handlers.ClientTemplatesHandler
+	Activity  *handlers.ActivityHandler
 }
 
 // RegisterSitePublicRoutes — API для сервера сайта kubvisa.kz (07.12.2026).
@@ -53,6 +54,10 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 		r.GET("/branches/options", h.Settings.BranchOptions)
 		r.GET("/profile/extras", h.Settings.GetProfileExtras)
 		r.PUT("/profile/extras", h.Settings.SaveProfileExtras)
+	}
+	// Журнал событий Ленты (замечания 11.12.2026).
+	if h.Activity != nil {
+		r.GET("/api/v1/activity", h.Activity.List)
 	}
 	// Шаблоны документов клиентов из настроек (без программиста).
 	if h.Templates != nil {

@@ -1,0 +1,17 @@
+DROP TRIGGER IF EXISTS trg_activity_users ON users;
+DROP TRIGGER IF EXISTS trg_activity_documents ON documents;
+DROP TRIGGER IF EXISTS trg_activity_employees ON employees;
+DROP TRIGGER IF EXISTS trg_activity_clients_purge ON clients;
+DROP TRIGGER IF EXISTS trg_activity_deals_purge ON deals;
+DROP TRIGGER IF EXISTS trg_activity_deals ON deals;
+DROP TRIGGER IF EXISTS trg_activity_clients ON clients;
+DROP FUNCTION IF EXISTS kub_activity_users();
+DROP FUNCTION IF EXISTS kub_user_title(users);
+DROP FUNCTION IF EXISTS kub_activity_documents();
+DROP FUNCTION IF EXISTS kub_activity_employees();
+DROP FUNCTION IF EXISTS kub_activity_purge();
+DROP FUNCTION IF EXISTS kub_activity_deals();
+DROP FUNCTION IF EXISTS kub_activity_clients();
+DROP FUNCTION IF EXISTS kub_client_title(BIGINT);
+DROP FUNCTION IF EXISTS kub_activity_add(TEXT, TEXT, BIGINT, TEXT, JSONB, INT);
+DROP TABLE IF EXISTS activity_events;
