@@ -253,7 +253,8 @@ BEGIN
                'branch', (SELECT name FROM branches WHERE id = d.branch_id)),
            NULL, d.signed_at
     FROM documents d
-    WHERE d.status = 'signed' AND d.signed_at IS NOT NULL AND d.signed_at > NOW() - INTERVAL '60 days';
+    WHERE d.status = 'signed' AND d.signed_at IS NOT NULL AND d.signed_at > NOW() - INTERVAL '60 days'
+      AND NOT EXISTS (SELECT 1 FROM activity_events x WHERE x.kind = 'document_signed' AND x.entity_id = d.id);
 
     INSERT INTO activity_events (kind, entity_type, entity_id, title, details, actor_id, created_at)
     SELECT 'client_created', 'client', c.id, kub_client_title(c.id),
@@ -261,14 +262,16 @@ BEGIN
                               'branch', (SELECT name FROM branches WHERE id = c.branch_id)),
            c.owner_id, c.created_at
     FROM clients c
-    WHERE c.created_at > NOW() - INTERVAL '60 days';
+    WHERE c.created_at > NOW() - INTERVAL '60 days'
+      AND NOT EXISTS (SELECT 1 FROM activity_events x WHERE x.kind = 'client_created' AND x.entity_id = c.id);
 
     INSERT INTO activity_events (kind, entity_type, entity_id, title, details, actor_id, created_at)
     SELECT 'client_deleted', 'client', c.id, kub_client_title(c.id),
            jsonb_build_object('backfill', true, 'branch', (SELECT name FROM branches WHERE id = c.branch_id)),
            c.deleted_by, c.deleted_at
     FROM clients c
-    WHERE c.deleted_at > NOW() - INTERVAL '60 days';
+    WHERE c.deleted_at > NOW() - INTERVAL '60 days'
+      AND NOT EXISTS (SELECT 1 FROM activity_events x WHERE x.kind = 'client_deleted' AND x.entity_id = c.id);
 
     INSERT INTO activity_events (kind, entity_type, entity_id, title, details, actor_id, created_at)
     SELECT 'deal_created', 'deal', d.id, COALESCE(kub_client_title(d.client_id), 'Сделка #' || d.id),
@@ -277,7 +280,8 @@ BEGIN
                               'funnel', (SELECT name FROM funnels WHERE id = d.funnel_id)),
            d.owner_id, d.created_at
     FROM deals d
-    WHERE d.created_at > NOW() - INTERVAL '60 days';
+    WHERE d.created_at > NOW() - INTERVAL '60 days'
+      AND NOT EXISTS (SELECT 1 FROM activity_events x WHERE x.kind = 'deal_created' AND x.entity_id = d.id);
 
     INSERT INTO activity_events (kind, entity_type, entity_id, title, details, actor_id, created_at)
     SELECT 'deal_deleted', 'deal', d.id, COALESCE(kub_client_title(d.client_id), 'Сделка #' || d.id),
@@ -286,7 +290,8 @@ BEGIN
                               'funnel', (SELECT name FROM funnels WHERE id = d.funnel_id)),
            d.deleted_by, d.deleted_at
     FROM deals d
-    WHERE d.deleted_at > NOW() - INTERVAL '60 days';
+    WHERE d.deleted_at > NOW() - INTERVAL '60 days'
+      AND NOT EXISTS (SELECT 1 FROM activity_events x WHERE x.kind = 'deal_deleted' AND x.entity_id = d.id);
 
     INSERT INTO activity_events (kind, entity_type, entity_id, title, details, actor_id, created_at)
     SELECT 'employee_created', 'employee', e.id, e.full_name,
@@ -294,7 +299,8 @@ BEGIN
                               'branch', (SELECT name FROM branches WHERE id = e.branch_id)),
            e.created_by, e.created_at
     FROM employees e
-    WHERE e.created_at > NOW() - INTERVAL '60 days';
+    WHERE e.created_at > NOW() - INTERVAL '60 days'
+      AND NOT EXISTS (SELECT 1 FROM activity_events x WHERE x.kind = 'employee_created' AND x.entity_id = e.id);
 
     -- Отметка, даже если за 60 дней ничего не нашлось.
     INSERT INTO activity_events (kind, entity_type, title, details, created_at)

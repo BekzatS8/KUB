@@ -58,6 +58,7 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 	// Журнал событий Ленты (замечания 11.12.2026).
 	if h.Activity != nil {
 		r.GET("/api/v1/activity", h.Activity.List)
+		r.GET("/api/v1/feed/all", middleware.RequirePermission("feed.view", "feed"), h.Activity.Unified)
 	}
 	// Шаблоны документов клиентов из настроек (без программиста).
 	if h.Templates != nil {
