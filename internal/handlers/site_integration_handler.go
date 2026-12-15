@@ -395,6 +395,10 @@ func sitePhone(raw string) (string, bool) {
 	return "+7" + d, true
 }
 
+// siteCommentMax — наибольшая длина lead.comment: анкета целиком текстом
+// бывает до 10 тыс. знаков.
+const siteCommentMax = 20000
+
 func runeLen(s string) int { return utf8.RuneCountInString(s) }
 
 func cut(s string, n int) string {
@@ -441,6 +445,9 @@ type siteLeadContact struct {
 	Email     string `json:"email"`
 	City      string `json:"city"`
 	IIN       string `json:"iin"`
+	// Profile — анкета клиента (с 16.12.2026): с ней карточка создаётся
+	// после проверки анкеты в Ленте CRM.
+	Profile *siteProfile `json:"profile"`
 }
 
 type siteLeadBody struct {
@@ -562,6 +569,13 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 	if ct.IIN != "" && !siteIINRe.MatchString(ct.IIN) {
 		add("contact.iin", "ИИН — 12 цифр")
 	}
+	var anketa *repositories.SiteAnketa
+	var anketaFields []repositories.SiteAnketaField
+	var anketaJSON []byte
+	if ct.Profile != nil {
+		anketa, anketaFields = parseSiteProfile(ct.Profile, ct.IIN, add)
+		anketaJSON, _ = json.Marshal(anketa)
+	}
 
 	ld := &req.Lead
 	ld.Kind, ld.VisaType = strings.ToLower(clean(ld.Kind)), strings.ToLower(clean(ld.VisaType))
@@ -605,8 +619,8 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 	if runeLen(ld.Country) > 100 {
 		add("lead.country", "не длиннее 100 символов")
 	}
-	if runeLen(ld.Comment) > 4000 {
-		add("lead.comment", "не длиннее 4000 символов")
+	if runeLen(ld.Comment) > siteCommentMax {
+		add("lead.comment", fmt.Sprintf("не длиннее %d символов", siteCommentMax))
 	}
 	vacancy, ok := siteVacancy(ld.Vacancy)
 	if !ok {
@@ -676,7 +690,7 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 			"email": ct.Email, "city": ct.City, "iin": ct.IIN},
 		"lead": map[string]string{"kind": ld.Kind, "country": ld.Country, "visa_type": ld.VisaType,
 			"vacancy": vacancy, "branch": strconv.Itoa(branch.ID), "comment": ld.Comment,
-			"franchise": string(franchiseJSON)},
+			"franchise": string(franchiseJSON), "anketa": string(anketaJSON)},
 		"page": page, "utm": utm, "consent_at": consentAt.UTC().Format(time.RFC3339),
 	})
 
@@ -696,6 +710,8 @@ func (h *SiteIntegrationHandler) CreateLead(c *gin.Context) {
 		Comment:        ld.Comment,
 		BranchID:       branch.ID,
 		Franchise:      franchiseJSON,
+		Anketa:         anketa,
+		AnketaFields:   anketaFields,
 	}
 	if fid, ok := settings.Funnels[ld.Kind]; ok && fid > 0 {
 		if exists, _ := h.repo.FunnelExists(c.Request.Context(), fid); exists {

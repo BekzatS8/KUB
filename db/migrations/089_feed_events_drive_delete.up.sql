@@ -2,10 +2,9 @@
 -- Лента: drive_delete — сотрудник удалил файлы или папки в хранилище (они уже
 -- в корзине). Одобрить — оставить в корзине, отклонить — восстановить.
 --
--- Это финальный constraint с полным списком типов: 059, 060 и 079 ставят свои
--- списки NOT VALID, чтобы повторный прогон миграций при деплое не падал на
--- строках с более новыми типами. Новый тип события — добавлять сюда, а прошлый
--- финальный constraint переводить в NOT VALID.
+-- 059, 060, 079 и эта миграция ставят свои списки NOT VALID, чтобы повторный
+-- прогон миграций при деплое не падал на строках с более новыми типами.
+-- Финальный constraint с полным списком — в 120 (анкета клиента с сайта).
 
 ALTER TABLE feed_events DROP CONSTRAINT IF EXISTS feed_events_event_type_check;
 
@@ -16,4 +15,4 @@ ALTER TABLE feed_events ADD CONSTRAINT feed_events_event_type_check CHECK (event
     'pending_create_document', 'pending_edit_document', 'pending_delete_document',
     'pending_send_document', 'pending_review_document',
     'drive_delete'
-));
+)) NOT VALID;

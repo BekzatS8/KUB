@@ -659,6 +659,7 @@ func Run() {
 	// Интеграция сайта kubvisa.kz (07.12.2026): API сайта по ключу доступа —
 	// до SetupRoutes, чтобы не попасть под вход по JWT; события — вебхуком.
 	siteRepo := repositories.NewSiteIntegrationRepository(db)
+	feedEventSvc.SetSiteAnketa(siteRepo)
 	siteDispatcher := services.NewSiteWebhookDispatcher(siteRepo)
 	go siteDispatcher.Run(context.Background())
 	var siteNotify func(chatID int64, text string) error

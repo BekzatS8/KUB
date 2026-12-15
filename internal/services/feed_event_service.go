@@ -93,7 +93,29 @@ type feedDriveRestorer interface {
 	RestoreFromFeed(ctx context.Context, reviewerID int, payload json.RawMessage) error
 }
 
+// feedSiteAnketa — анкета клиента с сайта (pending_site_client): одобрение
+// создаёт или дополняет карточку клиента, отклонение — только отмечает анкету.
+type feedSiteAnketa interface {
+	ApproveSiteAnketa(ctx context.Context, reqID int64) (clientID int, created bool, err error)
+	RejectSiteAnketa(ctx context.Context, reqID int64, reason string) error
+}
+
+// siteAnketaRequestID — номер заявки сайта из payload события.
+func siteAnketaRequestID(payload json.RawMessage) (int64, error) {
+	var p struct {
+		SiteRequestID int64 `json:"site_request_id"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return 0, err
+	}
+	if p.SiteRequestID == 0 {
+		return 0, errors.New("empty site_request_id in payload")
+	}
+	return p.SiteRequestID, nil
+}
+
 type FeedEventService struct {
+	siteAnketa    feedSiteAnketa
 	driveRestorer feedDriveRestorer
 	repo          *repositories.FeedEventRepository
 	userRepo      repositories.UserRepository
@@ -128,6 +150,9 @@ func NewFeedEventService(
 // SetDriveRestorer подключает хранилище: отклонение drive_delete восстанавливает
 // удалённое.
 func (s *FeedEventService) SetDriveRestorer(r feedDriveRestorer) { s.driveRestorer = r }
+
+// SetSiteAnketa подключает анкеты клиентов с сайта.
+func (s *FeedEventService) SetSiteAnketa(a feedSiteAnketa) { s.siteAnketa = a }
 
 // SetClientEditApplier подключает применение правок клиента полной формой.
 func (s *FeedEventService) SetClientEditApplier(a feedClientEditApplier) { s.clientEditor = a }
@@ -286,6 +311,14 @@ func (s *FeedEventService) Reject(ctx context.Context, eventID, reviewerID int, 
 		}
 	}
 
+	if e.EventType == models.FeedEventTypePendingSiteClient && s.siteAnketa != nil {
+		if reqID, perr := siteAnketaRequestID(e.Payload); perr == nil {
+			if err := s.siteAnketa.RejectSiteAnketa(ctx, reqID, reason); err != nil {
+				return nil, fmt.Errorf("анкета с сайта: %w", err)
+			}
+		}
+	}
+
 	var reasonPtr *string
 	if reason != "" {
 		reasonPtr = &reason
@@ -420,6 +453,20 @@ func (s *FeedEventService) applyEvent(ctx context.Context, e *models.FeedEvent, 
 			p.SignerFullName, p.SignerPosition, reviewerID, authz.RoleSystemAdmin,
 		)
 
+	case models.FeedEventTypePendingSiteClient:
+		if s.siteAnketa == nil {
+			return errors.New("cannot apply site anketa: not configured")
+		}
+		reqID, err := siteAnketaRequestID(e.Payload)
+		if err != nil {
+			return err
+		}
+		clientID, created, err := s.siteAnketa.ApproveSiteAnketa(ctx, reqID)
+		if err == nil {
+			log.Printf("[feed][site_anketa] event_id=%d request=%d client=%d created=%v", e.ID, reqID, clientID, created)
+		}
+		return err
+
 	default:
 		// For event types not wired to an apply action (create_lead, create_deal,
 		// create_client — not used by the UI), approve simply records the decision.
@@ -439,6 +486,8 @@ func feedEventActionLabel(eventType string) string {
 		return "создание документа"
 	case models.FeedEventTypePendingDeleteDocument:
 		return "удаление документа"
+	case models.FeedEventTypePendingSiteClient:
+		return "анкета клиента с сайта"
 	case models.FeedEventTypePendingEditClient:
 		return "редактирование клиента"
 	case models.FeedEventTypePendingDeleteClient:

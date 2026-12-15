@@ -32,6 +32,10 @@ const (
 	// корзине. Одобрить — оставить в корзине, отклонить — восстановить.
 	FeedEventTypeDriveDelete = "drive_delete"
 
+	// PendingSiteClient — анкета клиента с сайта kubvisa.kz: одобрение создаёт
+	// карточку клиента (или дополняет найденную) данными анкеты.
+	FeedEventTypePendingSiteClient = "pending_site_client"
+
 	FeedEventStatusPending  = "pending"
 	FeedEventStatusApproved = "approved"
 	FeedEventStatusRejected = "rejected"

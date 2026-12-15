@@ -434,6 +434,10 @@ type SiteLeadInput struct {
 	FunnelID      *int
 	// Franchise — данные заявки на франшизу (JSON), только для kind=franchise.
 	Franchise []byte
+	// Anketa — полная анкета клиента (contact.profile). С ней карточка клиента
+	// создаётся только после одобрения заявки в Ленте.
+	Anketa       *SiteAnketa
+	AnketaFields []SiteAnketaField
 
 	Title       string
 	Description string
@@ -445,6 +449,46 @@ type SiteLeadResult struct {
 	LeadID            int  `json:"lead_id"`
 	ContactCreated    bool `json:"contact_created"`
 	PossibleDuplicate bool `json:"possible_duplicate"`
+	// ContactPending — анкета ждёт проверки в CRM: карточки ещё нет,
+	// contact_id = null; после одобрения придёт событие anketa.approved.
+	ContactPending bool `json:"-"`
+	// ContactRejected — анкету отклонили в CRM: карточка не создана.
+	ContactRejected bool `json:"-"`
+}
+
+// MarshalJSON: пока анкета на проверке, contact_id — null и contact_status = pending_approval.
+func (r SiteLeadResult) MarshalJSON() ([]byte, error) {
+	out := map[string]any{"contact_id": r.ContactID, "lead_id": r.LeadID,
+		"contact_created": r.ContactCreated, "possible_duplicate": r.PossibleDuplicate}
+	switch {
+	case r.ContactRejected:
+		out["contact_id"] = nil
+		out["contact_status"] = "rejected"
+	case r.ContactPending:
+		out["contact_id"] = nil
+		out["contact_status"] = "pending_approval"
+	}
+	return json.Marshal(out)
+}
+
+// UnmarshalJSON — сохранённый ответ (повтор заявки).
+func (r *SiteLeadResult) UnmarshalJSON(b []byte) error {
+	var in struct {
+		ContactID         *int   `json:"contact_id"`
+		LeadID            int    `json:"lead_id"`
+		ContactCreated    bool   `json:"contact_created"`
+		PossibleDuplicate bool   `json:"possible_duplicate"`
+		ContactStatus     string `json:"contact_status"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	*r = SiteLeadResult{LeadID: in.LeadID, ContactCreated: in.ContactCreated, PossibleDuplicate: in.PossibleDuplicate,
+		ContactPending: in.ContactStatus == "pending_approval", ContactRejected: in.ContactStatus == "rejected"}
+	if in.ContactID != nil {
+		r.ContactID = *in.ContactID
+	}
+	return nil
 }
 
 // CreateLead находит или создаёт карточку клиента и создаёт лид — одной
@@ -488,6 +532,10 @@ func (r *SiteIntegrationRepository) CreateLead(ctx context.Context, in SiteLeadI
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("site lead request: %w", err)
+	}
+
+	if in.Anketa != nil {
+		return r.createAnketaLeadTx(ctx, tx, reqID, in)
 	}
 
 	// Поиск карточки: ИИН → телефон → почта. Несколько карточек — берём
@@ -546,24 +594,8 @@ func (r *SiteIntegrationRepository) CreateLead(ctx context.Context, in SiteLeadI
 		desc += fmt.Sprintf("\nВозможный дубль: подходят %d карточки (%s), лид привязан к самой свежей", len(ids), strings.Join(others, ", "))
 	}
 
-	var funnelArg any
-	if in.FunnelID != nil {
-		funnelArg = *in.FunnelID
-	}
-	funnelExpr := `COALESCE($5::int, ` + inboundFunnelIDSQL("") + `)`
-	fullName := strings.TrimSpace(in.LastName + " " + in.FirstName)
-	if err = tx.QueryRowContext(ctx, `
-		INSERT INTO leads (title, description, phone, source, owner_id, branch_id, department_id, status,
-		                   funnel_id, stage_id, brief_full_name, brief_country, brief_visa_type, brief_city, brief_comment)
-		VALUES ($1, $2, NULLIF($3, ''), 'website', NULL, $4,
-		        (SELECT department_id FROM funnels WHERE id = `+funnelExpr+`),
-		        'new', `+funnelExpr+`, `+inboundFirstStageSQL(funnelExpr)+`,
-		        NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), NULLIF($10, ''))
-		RETURNING id`,
-		in.Title, desc, normalizePhone(in.Phone), in.BranchID, funnelArg,
-		fullName, in.Country, in.VisaTypeTitle, in.City, in.Comment,
-	).Scan(&res.LeadID); err != nil {
-		return nil, false, fmt.Errorf("site create lead: %w", err)
+	if res.LeadID, err = insertSiteLeadTx(ctx, tx, in, desc); err != nil {
+		return nil, false, err
 	}
 
 	raw, _ := json.Marshal(res)
@@ -579,6 +611,60 @@ func (r *SiteIntegrationRepository) CreateLead(ctx context.Context, in SiteLeadI
 		return nil, false, err
 	}
 	return res, false, nil
+}
+
+// createAnketaLeadTx — заявка с анкетой: лид создаётся сразу, а анкета уходит
+// в Ленту; карточку клиента создаёт (или дополняет) одобрение анкеты.
+func (r *SiteIntegrationRepository) createAnketaLeadTx(ctx context.Context, tx *sql.Tx, reqID int64, in SiteLeadInput) (res *SiteLeadResult, replay bool, err error) {
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	res = &SiteLeadResult{ContactPending: true}
+	desc := strings.TrimSpace(in.Description) + "\nКарточка клиента: появится после проверки анкеты в Ленте"
+	if res.LeadID, err = insertSiteLeadTx(ctx, tx, in, desc); err != nil {
+		return nil, false, err
+	}
+	raw, _ := json.Marshal(res)
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE site_lead_requests
+		SET lead_id = $2, response = $3, last_status = site_lead_status_code($2)
+		WHERE id = $1`, reqID, res.LeadID, raw); err != nil {
+		return nil, false, fmt.Errorf("site lead request update: %w", err)
+	}
+	if err = createAnketaRequestTx(ctx, tx, reqID, res.LeadID, in); err != nil {
+		return nil, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return res, false, nil
+}
+
+// insertSiteLeadTx — лид по заявке с сайта.
+func insertSiteLeadTx(ctx context.Context, tx *sql.Tx, in SiteLeadInput, desc string) (int, error) {
+	var funnelArg any
+	if in.FunnelID != nil {
+		funnelArg = *in.FunnelID
+	}
+	funnelExpr := `COALESCE($5::int, ` + inboundFunnelIDSQL("") + `)`
+	fullName := strings.TrimSpace(in.LastName + " " + in.FirstName)
+	var leadID int
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO leads (title, description, phone, source, owner_id, branch_id, department_id, status,
+		                   funnel_id, stage_id, brief_full_name, brief_country, brief_visa_type, brief_city, brief_comment)
+		VALUES ($1, $2, NULLIF($3, ''), 'website', NULL, $4,
+		        (SELECT department_id FROM funnels WHERE id = `+funnelExpr+`),
+		        'new', `+funnelExpr+`, `+inboundFirstStageSQL(funnelExpr)+`,
+		        NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), NULLIF($10, ''))
+		RETURNING id`,
+		in.Title, desc, normalizePhone(in.Phone), in.BranchID, funnelArg,
+		fullName, in.Country, in.VisaTypeTitle, in.City, cutRunes(in.Comment, 4000),
+	).Scan(&leadID); err != nil {
+		return 0, fmt.Errorf("site create lead: %w", err)
+	}
+	return leadID, nil
 }
 
 // createSiteClientTx — новая карточка физлица. Ответственный у карточки
@@ -1268,4 +1354,13 @@ func (r *SiteIntegrationRepository) ListLeadRequestsForStaff(ctx context.Context
 		out = append(out, x)
 	}
 	return out, total, rows.Err()
+}
+
+// cutRunes — строка не длиннее n символов.
+func cutRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }

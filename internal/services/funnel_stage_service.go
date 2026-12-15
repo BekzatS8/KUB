@@ -1,6 +1,7 @@
 package services
 
 import (
+	"sort"
 	"database/sql"
 	"errors"
 	"strings"
@@ -244,6 +245,10 @@ type BoardQuery struct {
 	Query    string
 	// Sources — каналы лида (binotel, whatsapp, telegram, instagram).
 	Sources []string
+	// PerStage — сколько последних карточек отдать на этап (0 — все). Счётчик
+	// и сумма колонки считаются по всем карточкам. Без ограничения доска с
+	// тысячами лидов тормозила при открытии страницы (15.12.2026).
+	PerStage int
 }
 
 // resolveBoardFilter превращает запрос клиента в фильтр репозитория с учётом
@@ -376,34 +381,32 @@ func (s *FunnelStageService) BoardFiltered(funnelID, userID int, query BoardQuer
 
 	columns := make([]*models.FunnelBoardColumn, 0, len(stages))
 	for _, st := range stages {
-		colDeals := byStage[st.ID]
-		if colDeals == nil {
-			colDeals = []*models.FunnelBoardDeal{}
-		}
-		total := 0.0
-		for _, d := range colDeals {
-			total += d.Amount
-		}
-		columns = append(columns, &models.FunnelBoardColumn{
-			Stage:       st,
-			Deals:       colDeals,
-			Count:       len(colDeals),
-			TotalAmount: total,
-		})
+		columns = append(columns, boardColumn(st, byStage[st.ID], query.PerStage))
 	}
 
 	if len(unassigned) > 0 {
-		total := 0.0
-		for _, d := range unassigned {
-			total += d.Amount
-		}
-		columns = append([]*models.FunnelBoardColumn{{
-			Stage:       nil,
-			Deals:       unassigned,
-			Count:       len(unassigned),
-			TotalAmount: total,
-		}}, columns...)
+		columns = append([]*models.FunnelBoardColumn{boardColumn(nil, unassigned, query.PerStage)}, columns...)
 	}
 
 	return &models.FunnelBoard{Funnel: funnel, Columns: columns}, nil
+}
+
+// boardColumn — колонка доски: счётчик и сумма по всем карточкам этапа, а
+// карточек — не больше perStage самых свежих (0 — все).
+func boardColumn(st *models.FunnelStage, cards []*models.FunnelBoardDeal, perStage int) *models.FunnelBoardColumn {
+	if cards == nil {
+		cards = []*models.FunnelBoardDeal{}
+	}
+	total := 0.0
+	for _, d := range cards {
+		total += d.Amount
+	}
+	col := &models.FunnelBoardColumn{Stage: st, Deals: cards, Count: len(cards), TotalAmount: total}
+	if perStage > 0 && len(cards) > perStage {
+		sorted := make([]*models.FunnelBoardDeal, len(cards))
+		copy(sorted, cards)
+		sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].CreatedAt.After(sorted[j].CreatedAt) })
+		col.Deals = sorted[:perStage]
+	}
+	return col
 }

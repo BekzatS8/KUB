@@ -356,6 +356,7 @@ components:
             email: { type: string }
             city: { type: string, maxLength: 100 }
             iin: { type: string, pattern: "^\\d{12}$" }
+            profile: { $ref: "#/components/schemas/ClientProfile" }
         lead:
           type: object
           required: [kind, branch]
@@ -387,7 +388,7 @@ components:
               oneOf:
                 - { type: string }
                 - { type: integer }
-            comment: { type: string, maxLength: 4000 }
+            comment: { type: string, maxLength: 20000 }
         source:
           type: object
           required: [page]
@@ -401,11 +402,61 @@ components:
           additionalProperties: { type: string, description: Принимаются любые utm_* }
         consent_at: { type: string, format: date-time }
 
+    ClientProfile:
+      type: object
+      description: >-
+        Анкета клиента (с 16.12.2026). Все поля необязательные, даты — ГГГГ-ММ-ДД. Текстовые поля можно
+        передавать строкой, числом или списком. С анкетой карточка клиента создаётся после проверки в CRM.
+      properties:
+        middle_name: { type: string, maxLength: 100 }
+        prev_last_name: { type: string, maxLength: 100 }
+        iin: { type: string, pattern: "^\\d{12}$" }
+        birth_date: { type: string, format: date }
+        birth_place: { type: string }
+        sex: { type: string, description: "Мужской / Женский (или male / female)" }
+        citizenship: { type: string }
+        id_number: { type: string }
+        id_issued: { type: string, format: date }
+        id_expires: { type: string, format: date }
+        passport_number: { type: string }
+        passport_issued: { type: string, format: date }
+        passport_expires: { type: string, format: date }
+        driver_license:
+          type: object
+          properties:
+            category: { type: string }
+            number: { type: string }
+            issued: { type: string, format: date }
+            expires: { type: string, format: date }
+            experience: { type: string }
+        marital: { type: string, description: "Женат, Замужем, Не женат, В разводе, Вдова/вдовец, Гражданский брак" }
+        spouse_name: { type: string }
+        spouse_contacts: { type: string }
+        children: { description: "Текст или список (например, [{name, birth_date}]); «нет» — детей нет" }
+        reg_address: { type: string }
+        live_address: { type: string }
+        instagram: { type: string }
+        education: { type: string, description: "Высшее, Неоконченное высшее, Средне-специальное, Среднее, Начальное" }
+        school: { type: string }
+        profession: { type: string }
+        job_place: { type: string }
+        job_position: { type: string }
+        job_address: { type: string }
+        job_contacts: { type: string }
+        trips: { type: string }
+        visas: { type: string }
+        refusals: { type: string }
+        relatives_abroad: { type: string }
+        health: { type: string }
+        height: { type: [integer, string], description: см }
+        weight: { type: [integer, string], description: кг }
+
     LeadResponse:
       type: object
       required: [contact_id, lead_id, contact_created, possible_duplicate]
       properties:
-        contact_id: { type: integer }
+        contact_id: { type: [integer, "null"], description: "null — анкета ждёт проверки в CRM (contact_status)" }
+        contact_status: { type: string, enum: [pending_approval, rejected], description: Только для заявки с contact.profile }
         lead_id: { type: integer }
         contact_created: { type: boolean, description: true — карточка создана этой заявкой }
         possible_duplicate: { type: boolean, description: true — подошли несколько карточек, лид привязан к самой свежей }
@@ -488,7 +539,7 @@ components:
       description: Набор полей зависит от type (см. README, раздел 5.2)
       properties:
         event_id: { type: string, example: evt_55120 }
-        type: { type: string, enum: [case.created, case.stage_changed, lead.status_changed, ticket.replied, ticket.status_changed, ping] }
+        type: { type: string, enum: [case.created, case.stage_changed, lead.status_changed, ticket.replied, ticket.status_changed, anketa.approved, anketa.rejected, ping] }
         occurred_at: { type: string, format: date-time }
         contact_id: { type: integer }
         case_id: { type: [integer, "null"] }

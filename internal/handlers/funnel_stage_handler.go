@@ -287,6 +287,15 @@ func (h *FunnelStageHandler) Board(c *gin.Context) {
 			query.Sources = append(query.Sources, s)
 		}
 	}
+	// per_stage — сколько последних карточек отдать на этап (без него — все).
+	if raw := strings.TrimSpace(c.Query("per_stage")); raw != "" {
+		n, convErr := strconv.Atoi(raw)
+		if convErr != nil || n < 0 {
+			badRequest(c, "Некорректное число карточек на этап")
+			return
+		}
+		query.PerStage = n
+	}
 	board, err := h.service.BoardFiltered(funnelID, userID, query)
 	if err != nil {
 		if errors.Is(err, services.ErrForbidden) {
