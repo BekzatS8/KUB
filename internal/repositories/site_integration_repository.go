@@ -24,7 +24,14 @@ const (
 	SiteSettingWebhookSecret = "site.webhook_secret"
 	SiteSettingBranchIDs     = "site.branch_ids"
 	SiteSettingFunnels       = "site.funnels"
+	// Анкета по ссылке из CRM (15.12.2026): адрес API анкет на сайте и ключ,
+	// которым CRM подписывает запросы к нему (выдаёт сайт).
+	SiteSettingAnketaAPIURL = "site.anketa_api_url"
+	SiteSettingAnketaKey    = "site.anketa_key"
 )
+
+// SiteAnketaAPIDefault — адрес API анкет, если в настройках не задан другой.
+const SiteAnketaAPIDefault = "https://kubvisa.kz/api/crm/anketa"
 
 // Статусы обращений.
 const (
@@ -52,6 +59,9 @@ type SiteSettings struct {
 	// Funnels — воронка по типу заявки (visa, vacancy, consultation); нет
 	// записи — входящий маршрут CRM (колл-центр или продажи).
 	Funnels map[string]int
+	// AnketaAPIURL, AnketaKey — запрос ссылки на анкету у сайта.
+	AnketaAPIURL string
+	AnketaKey    string
 }
 
 type SiteIntegrationRepository struct {
@@ -91,6 +101,10 @@ func (r *SiteIntegrationRepository) LoadSettings(ctx context.Context) (*SiteSett
 			_ = json.Unmarshal([]byte(v), &s.BranchIDs)
 		case SiteSettingFunnels:
 			_ = json.Unmarshal([]byte(v), &s.Funnels)
+		case SiteSettingAnketaAPIURL:
+			s.AnketaAPIURL = v
+		case SiteSettingAnketaKey:
+			s.AnketaKey = v
 		}
 	}
 	return s, rows.Err()
@@ -1363,4 +1377,23 @@ func cutRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n])
+}
+
+// StaffName — ФИО сотрудника для подписи (кто создал ссылку на анкету).
+func (r *SiteIntegrationRepository) StaffName(ctx context.Context, userID int) string {
+	var name string
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(NULLIF(BTRIM(CONCAT_WS(' ', last_name, first_name)), ''), NULLIF(company_name, ''), email, '')
+		FROM users WHERE id = $1`, userID).Scan(&name)
+	return name
+}
+
+// StaffBranch — филиал сотрудника (nil — без филиала).
+func (r *SiteIntegrationRepository) StaffBranch(ctx context.Context, userID int) *int {
+	var b sql.NullInt64
+	if err := r.db.QueryRowContext(ctx, `SELECT branch_id FROM users WHERE id = $1`, userID).Scan(&b); err != nil || !b.Valid {
+		return nil
+	}
+	v := int(b.Int64)
+	return &v
 }

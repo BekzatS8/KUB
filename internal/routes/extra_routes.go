@@ -138,6 +138,9 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			st.PATCH("/:id", h.Site.StaffSetStatus)
 		}
 		r.GET("/clients/:id/site-tickets", h.Site.ClientTickets)
+		// Ссылка на анкету клиента на сайте (15.12.2026).
+		r.POST("/site-anketa/links", h.Site.CreateAnketaLink)
+		r.GET("/site-anketa/links/:id", h.Site.GetAnketaLink)
 	}
 	// Раздел «Аналитика» (04.12.2026) — по праву reports.view, как прочие отчёты.
 	if h.Analytics != nil {

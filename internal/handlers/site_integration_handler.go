@@ -1154,6 +1154,8 @@ func (h *SiteIntegrationHandler) GetSettings(c *gin.Context) {
 		"branches":           all,
 		"available_funnels":  funnels,
 		"api_base_url":       h.apiBase(c),
+		"anketa_api_url":     siteAnketaAPI(s),
+		"has_anketa_key":     s.AnketaKey != "",
 	})
 }
 
@@ -1172,6 +1174,10 @@ type siteSettingsRequest struct {
 	WebhookURL *string        `json:"webhook_url"`
 	BranchIDs  *[]int         `json:"branch_ids"`
 	Funnels    map[string]int `json:"funnels"`
+	// AnketaAPIURL, AnketaKey — ссылки на анкету (ключ выдаёт сайт; в ответах
+	// CRM не показывается, "" — удалить).
+	AnketaAPIURL *string `json:"anketa_api_url"`
+	AnketaKey    *string `json:"anketa_key"`
 }
 
 // PUT /integrations/site/settings
@@ -1196,6 +1202,25 @@ func (h *SiteIntegrationHandler) SaveSettings(c *gin.Context) {
 			}
 		}
 		values[repositories.SiteSettingWebhookURL] = u
+	}
+	if req.AnketaAPIURL != nil {
+		u := strings.TrimSpace(*req.AnketaAPIURL)
+		if u != "" {
+			parsed, err := url.Parse(u)
+			if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+				badRequest(c, "Адрес анкет — полный адрес https, например "+repositories.SiteAnketaAPIDefault)
+				return
+			}
+		}
+		values[repositories.SiteSettingAnketaAPIURL] = u
+	}
+	if req.AnketaKey != nil {
+		k := strings.TrimSpace(*req.AnketaKey)
+		if len(k) > 500 || strings.ContainsAny(k, " \r\n\t") {
+			badRequest(c, "Ключ анкет — одна строка без пробелов")
+			return
+		}
+		values[repositories.SiteSettingAnketaKey] = k
 	}
 	if req.BranchIDs != nil {
 		ids := []int{}
