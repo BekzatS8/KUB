@@ -72,11 +72,14 @@ func (h *DocumentSigningConfirmationHandler) StartSigning(c *gin.Context) {
 	}
 	userID, roleID := getUserAndRole(c)
 
-	// Не-ревьюер (МОП/визовый/партнёр) не отправляет клиенту напрямую — заявка
-	// уходит админу/руководству в Ленту (pending_send_document), документ уйдёт
-	// после одобрения. Решение принимается на СЕРВЕРЕ по роли из JWT.
+	// Не-ревьюер (МОП/визовый/партнёр) не отправляет клиенту напрямую НЕодобренный
+	// документ — заявка уходит админу/руководству в Ленту (pending_send_document).
+	// Документ, который уже одобрили на проверке (approved), уходит клиенту сразу:
+	// второе одобрение той же бумаги не нужно (голосовое 15.12.2026).
+	// Решение принимается на СЕРВЕРЕ по роли из JWT и статусу документа.
 	if !services.IsDocumentReviewerRole(roleID) {
-		if _, gerr := h.DocumentSvc.GetDocument(documentID, userID, roleID); gerr != nil {
+		doc, gerr := h.DocumentSvc.GetDocument(documentID, userID, roleID)
+		if gerr != nil {
 			switch gerr.Error() {
 			case "forbidden":
 				forbidden(c, "Forbidden")
@@ -87,12 +90,14 @@ func (h *DocumentSigningConfirmationHandler) StartSigning(c *gin.Context) {
 			}
 			return
 		}
-		if aerr := h.DocumentSvc.RequestSendApproval(documentID, userID, channel, body.ManualPhone, body.ManualEmail, body.SignerFullName, body.SignerPosition); aerr != nil {
-			internalError(c, "Не удалось отправить запрос на одобрение")
+		if doc == nil || doc.Status != "approved" {
+			if aerr := h.DocumentSvc.RequestSendApproval(documentID, userID, channel, body.ManualPhone, body.ManualEmail, body.SignerFullName, body.SignerPosition); aerr != nil {
+				internalError(c, "Не удалось отправить запрос на одобрение")
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "pending_approval"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"status": "pending_approval"})
-		return
 	}
 
 	overrides := services.SignerOverrides{
