@@ -23,7 +23,26 @@ var (
 	ErrSMSEmptyText       = errors.New("sms text is empty")
 	ErrSMSTimeout         = errors.New("sms request timeout")
 	ErrSMSProviderFailure = errors.New("sms provider returned error")
+	// ErrSMSRecipientRejected — провайдер не принял номер получателя: нет
+	// маршрута до оператора, номер неверный или в стоп-листе (17.12.2026).
+	ErrSMSRecipientRejected = errors.New("sms provider rejected recipient")
 )
+
+// SMSRecipientRejectedText — понятный текст для сотрудника CRM.
+const SMSRecipientRejectedText = "SMS-сервис не принял номер: он неверный, не обслуживается оператором или в стоп-листе. Проверьте номер или отправьте на email"
+
+func isMobizonRecipientRejected(code int, msg string) bool {
+	if code == 0 {
+		return false
+	}
+	m := strings.ToLower(msg)
+	for _, k := range []string{"route", "маршрут", "стоп", "stop", "невалід", "невалид", "recipient", "номер"} {
+		if strings.Contains(m, k) {
+			return true
+		}
+	}
+	return false
+}
 
 const (
 	defaultMobizonAPIURL     = "https://api.mobizon.kz/service"
@@ -177,6 +196,9 @@ func parseMobizonResponse(body []byte) (string, error) {
 		msg := strings.TrimSpace(payload.Message)
 		if msg == "" {
 			msg = "provider rejected sms"
+		}
+		if isMobizonRecipientRejected(payload.Code, msg) {
+			return "", fmt.Errorf("%w: %w: code=%d message=%s", ErrSMSRecipientRejected, ErrSMSProviderFailure, payload.Code, msg)
 		}
 		return "", fmt.Errorf("%w: code=%d message=%s", ErrSMSProviderFailure, payload.Code, msg)
 	}

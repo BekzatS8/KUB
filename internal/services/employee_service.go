@@ -727,6 +727,9 @@ func (s *EmployeeService) SendDocument(ctx context.Context, employeeID int, docI
 		}
 		if _, err := s.signer.StartSigningBySMS(ctx, docID, int64(userID), to, e.Email); err != nil {
 			log.Printf("[hr][send] doc=%d sms: %v", docID, err)
+			if errors.Is(err, ErrSMSRecipientRejected) {
+				return nil, invalid(SMSRecipientRejectedText + " (" + e.Phone + ")")
+			}
 			return nil, invalid("Не удалось отправить SMS: " + err.Error())
 		}
 		to = e.Phone

@@ -133,3 +133,15 @@ func TestMobizonSMSClientMapsTimeout(t *testing.T) {
 		t.Fatalf("expected timeout, got %v", err)
 	}
 }
+
+func TestParseMobizonRecipientRejected(t *testing.T) {
+	body := []byte(`{"code":1,"message":"Номер не прийнято до відправлення: немає маршруту провайдера (route), номер невалідний або перебуває в стоп-листі.","data":{}}`)
+	_, err := parseMobizonResponse(body)
+	if !errors.Is(err, ErrSMSRecipientRejected) || !errors.Is(err, ErrSMSProviderFailure) {
+		t.Fatalf("want recipient rejected + provider failure, got %v", err)
+	}
+	_, err = parseMobizonResponse([]byte(`{"code":2,"message":"Недостаточно средств","data":{}}`))
+	if errors.Is(err, ErrSMSRecipientRejected) || !errors.Is(err, ErrSMSProviderFailure) {
+		t.Fatalf("balance error must not be recipient rejected: %v", err)
+	}
+}

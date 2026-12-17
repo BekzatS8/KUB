@@ -787,6 +787,8 @@ func handleSignConfirmError(c *gin.Context, err error) {
 		writeError(c, http.StatusServiceUnavailable, InternalErrorCode, "SMS provider is not configured")
 	case errors.Is(err, services.ErrSMSTimeout):
 		writeError(c, http.StatusGatewayTimeout, InternalErrorCode, "SMS provider timeout")
+	case errors.Is(err, services.ErrSMSRecipientRejected):
+		writeError(c, http.StatusBadRequest, BadRequestCode, services.SMSRecipientRejectedText)
 	case errors.Is(err, services.ErrSMSProviderFailure), errors.Is(err, services.ErrSMSSendFailed):
 		writeError(c, http.StatusBadGateway, InternalErrorCode, "SMS provider error")
 	case errors.Is(err, services.ErrSignConfirmInvalidToken):
