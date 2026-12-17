@@ -122,7 +122,7 @@ func parseDate(s string) (time.Time, bool) {
 // normalizeEmployee проверяет обязательные поля и правило «дата увольнения →
 // тип „Уволенный“».
 func normalizeEmployee(e *models.Employee) error {
-	e.FullName = strings.Join(strings.Fields(e.FullName), " ")
+	e.FullName = CapitalizeName(e.FullName)
 	e.IIN = strings.TrimSpace(e.IIN)
 	e.Address = strings.TrimSpace(e.Address)
 	e.Email = strings.TrimSpace(e.Email)
@@ -683,13 +683,35 @@ func (s *EmployeeService) getDocument(ctx context.Context, employeeID int, docID
 
 // SendDocument — «Отправить на подписание» (повторно — тоже): сотрудник
 // получает ссылку и код по SMS или на email. Подписанный изменить нельзя.
-func (s *EmployeeService) SendDocument(ctx context.Context, employeeID int, docID int64, channel string, userID, roleID int) (*models.EmployeeDocument, error) {
+// phone/email — исправленные в окне отправки (пусто — из карточки); новые
+// значения сохраняются в карточку сотрудника (замечание 17.12.2026).
+func (s *EmployeeService) SendDocument(ctx context.Context, employeeID int, docID int64, channel, phone, email string, userID, roleID int) (*models.EmployeeDocument, error) {
 	e, d, err := s.getDocument(ctx, employeeID, docID, roleID)
 	if err != nil {
 		return nil, err
 	}
 	if d.Status == "signed" {
 		return nil, invalid("Документ уже подписан")
+	}
+	newPhone, newEmail := e.Phone, e.Email
+	if p := strings.TrimSpace(phone); p != "" {
+		norm, ok := normalizeKZPhone(p)
+		if !ok {
+			return nil, invalid("Телефон в формате +7 XXX XXX XX XX")
+		}
+		newPhone = norm
+	}
+	if m := strings.TrimSpace(email); m != "" {
+		if !strings.Contains(m, "@") || strings.ContainsAny(m, " ,;") {
+			return nil, invalid("Неверный email")
+		}
+		newEmail = m
+	}
+	if newPhone != e.Phone || newEmail != e.Email {
+		if err := s.repo.SetContacts(ctx, employeeID, newPhone, newEmail); err != nil {
+			return nil, err
+		}
+		e.Phone, e.Email = newPhone, newEmail
 	}
 	if s.signer == nil {
 		return nil, errors.New("signing service unavailable")

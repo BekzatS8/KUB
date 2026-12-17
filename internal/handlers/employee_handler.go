@@ -313,10 +313,12 @@ func (h *EmployeeHandler) SendDocument(c *gin.Context) {
 	}
 	var body struct {
 		Channel string `json:"channel"`
+		Phone   string `json:"phone"`
+		Email   string `json:"email"`
 	}
 	_ = c.ShouldBindJSON(&body)
 	userID, roleID := getUserAndRole(c)
-	d, err := h.svc.SendDocument(c.Request.Context(), id, docID, body.Channel, userID, roleID)
+	d, err := h.svc.SendDocument(c.Request.Context(), id, docID, body.Channel, body.Phone, body.Email, userID, roleID)
 	if err != nil {
 		writeEmployeeError(c, err, "Failed to send document")
 		return

@@ -127,9 +127,9 @@ func (s *ClientService) normalizeAndValidate(c *models.Client) error {
 	trim := func(s string) string { return strings.TrimSpace(s) }
 
 	c.Name = trim(c.Name)
-	c.LastName = trim(c.LastName)
-	c.FirstName = trim(c.FirstName)
-	c.MiddleName = trim(c.MiddleName)
+	c.LastName = CapitalizeName(c.LastName)
+	c.FirstName = CapitalizeName(c.FirstName)
+	c.MiddleName = CapitalizeName(c.MiddleName)
 	c.IIN = trim(c.IIN)
 	c.BinIin = trim(c.BinIin)
 	c.Phone = normalizePhone(trim(c.Phone))
@@ -140,7 +140,7 @@ func (s *ClientService) normalizeAndValidate(c *models.Client) error {
 	c.Citizenship = trim(c.Citizenship)
 	c.Sex = trim(c.Sex)
 	c.MaritalStatus = trim(c.MaritalStatus)
-	c.PreviousLastName = trim(c.PreviousLastName)
+	c.PreviousLastName = CapitalizeName(c.PreviousLastName)
 	c.SpouseName = trim(c.SpouseName)
 	c.SpouseContacts = trim(c.SpouseContacts)
 	c.Education = trim(c.Education)
@@ -231,9 +231,9 @@ func normalizeIndividualAliases(c *models.Client) {
 		return
 	}
 	ip := c.IndividualProfile
-	ip.LastName = trim(ip.LastName)
-	ip.FirstName = trim(ip.FirstName)
-	ip.MiddleName = trim(ip.MiddleName)
+	ip.LastName = CapitalizeName(ip.LastName)
+	ip.FirstName = CapitalizeName(ip.FirstName)
+	ip.MiddleName = CapitalizeName(ip.MiddleName)
 	ip.IIN = trim(ip.IIN)
 	ip.IDNumber = trim(ip.IDNumber)
 	ip.PassportIdentity = trim(ip.PassportIdentity)

@@ -213,6 +213,13 @@ func (r *EmployeeRepository) Update(ctx context.Context, e *models.Employee) err
 	return nil
 }
 
+// SetContacts — телефон и email сотрудника, исправленные прямо в окне отправки
+// документа на подписание.
+func (r *EmployeeRepository) SetContacts(ctx context.Context, id int, phone, email string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE employees SET phone = $2, email = NULLIF($3, ''), updated_at = NOW() WHERE id = $1`, id, phone, email)
+	return err
+}
+
 func (r *EmployeeRepository) SetPhoto(ctx context.Context, id int, key string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE employees SET photo_key = NULLIF($2, ''), updated_at = NOW() WHERE id = $1`, id, key)
 	return err
