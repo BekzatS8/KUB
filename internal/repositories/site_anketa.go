@@ -150,6 +150,9 @@ func nullJSONText(s string) any {
 	return string(b)
 }
 
+// siteAnketaPendingNote — пометка в описании лида до проверки анкеты.
+const siteAnketaPendingNote = "Карточка клиента: появится после проверки анкеты в Ленте"
+
 // ApproveSiteAnketa — одобрение анкеты в Ленте: карточка клиента находится
 // (ИИН → телефон → почта) и дополняется анкетой или создаётся заново; лид и
 // заявка сайта привязываются к карточке, сайту уходит событие anketa.approved.
@@ -233,10 +236,19 @@ func (r *SiteIntegrationRepository) ApproveSiteAnketa(ctx context.Context, reqID
 		if !created {
 			note = fmt.Sprintf("\nКарточка клиента: №%d (найдена %s, дополнена анкетой)", clientID, foundBy)
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE leads SET description = COALESCE(description, '') || $2 WHERE id = $1`,
-			leadID.Int64, note); err != nil {
+		// Строку «появится после проверки» заменяем итогом проверки.
+		if _, err = tx.ExecContext(ctx, `
+			UPDATE leads SET description = REPLACE(COALESCE(description, ''), $3, '') || $2 WHERE id = $1`,
+			leadID.Int64, note, "\n"+siteAnketaPendingNote); err != nil {
 			return 0, false, fmt.Errorf("site anketa lead note: %w", err)
 		}
+	}
+	// В записи Ленты — номер карточки: ссылка из Ленты ведёт на клиента.
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE feed_events
+		SET payload = payload || jsonb_build_object('client_id', $2::int, 'client_created', $3::bool)
+		WHERE id = (SELECT feed_event_id FROM site_lead_requests WHERE id = $1)`, reqID, clientID, created); err != nil {
+		return 0, false, fmt.Errorf("site anketa feed payload: %w", err)
 	}
 	if err = insertSiteEventTx(ctx, tx, "anketa.approved", clientID, map[string]any{
 		"contact_id": clientID, "lead_id": leadID.Int64, "contact_created": created}); err != nil {
@@ -262,6 +274,21 @@ func (r *SiteIntegrationRepository) RejectSiteAnketa(ctx context.Context, reqID 
 	}
 	if err != nil {
 		return err
+	}
+	if _, err = r.db.ExecContext(ctx, `
+		UPDATE feed_events SET payload = payload || '{"anketa_rejected": true}'::jsonb
+		WHERE id = (SELECT feed_event_id FROM site_lead_requests WHERE id = $1)`, reqID); err != nil {
+		return fmt.Errorf("site anketa feed payload: %w", err)
+	}
+	if leadID.Valid {
+		note := "Карточка клиента: не заведена — анкета отклонена в Ленте"
+		if strings.TrimSpace(reason) != "" {
+			note += " (" + strings.TrimSpace(reason) + ")"
+		}
+		if _, err = r.db.ExecContext(ctx, `UPDATE leads SET description = REPLACE(COALESCE(description, ''), $2, $3) WHERE id = $1`,
+			leadID.Int64, siteAnketaPendingNote, note); err != nil {
+			return fmt.Errorf("site anketa lead note: %w", err)
+		}
 	}
 	raw, _ := json.Marshal(map[string]any{"lead_id": leadID.Int64, "reason": reason})
 	_, err = r.db.ExecContext(ctx, `INSERT INTO site_events (type, contact_id, payload) VALUES ('anketa.rejected', NULL, $1)`, raw)

@@ -636,7 +636,7 @@ func (r *SiteIntegrationRepository) createAnketaLeadTx(ctx context.Context, tx *
 		}
 	}()
 	res = &SiteLeadResult{ContactPending: true}
-	desc := strings.TrimSpace(in.Description) + "\nКарточка клиента: появится после проверки анкеты в Ленте"
+	desc := strings.TrimSpace(in.Description) + "\n" + siteAnketaPendingNote
 	if res.LeadID, err = insertSiteLeadTx(ctx, tx, in, desc); err != nil {
 		return nil, false, err
 	}
