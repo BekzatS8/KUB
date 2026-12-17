@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"turcompany/internal/handlers"
+	"turcompany/internal/authz"
 	"turcompany/internal/middleware"
 )
 
@@ -130,9 +131,12 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 		}
 		st := r.Group("/site-tickets")
 		{
-			st.GET("", h.Site.StaffList)
-			st.GET("/count", h.Site.StaffCount)
-			st.GET("/requests", h.Site.StaffLeadRequests)
+			// Раздел «Обращения с сайта» — только руководство и админ (17.12.2026).
+			// Обращение из карточки клиента (/:id, ответ, статус) — как раньше.
+			sectionOnly := middleware.RequireRoles(authz.RoleManagement, authz.RoleSystemAdmin)
+			st.GET("", sectionOnly, h.Site.StaffList)
+			st.GET("/count", sectionOnly, h.Site.StaffCount)
+			st.GET("/requests", sectionOnly, h.Site.StaffLeadRequests)
 			st.GET("/:id", h.Site.StaffGet)
 			st.POST("/:id/reply", h.Site.StaffReply)
 			st.PATCH("/:id", h.Site.StaffSetStatus)
