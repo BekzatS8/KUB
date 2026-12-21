@@ -761,6 +761,7 @@ func leadListFilterFromQuery(c *gin.Context) (repositories.LeadListFilter, error
 	if filter.StatusGroup != "" && filter.StatusGroup != "active" && filter.StatusGroup != "closed" && filter.StatusGroup != "all" {
 		return repositories.LeadListFilter{}, errors.New("Invalid status_group")
 	}
+	filter.NoDeal = c.Query("no_deal") == "1" || c.Query("no_deal") == "true"
 	filter.Source = strings.ToLower(strings.TrimSpace(c.Query("source")))
 	if filter.Source != "" {
 		switch filter.Source {

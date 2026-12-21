@@ -38,7 +38,8 @@ type Employee struct {
 	IDDocIssuedBy string `json:"id_doc_issued_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
-	DeletedAt         *time.Time `json:"-"`
+	// В корзине — дата удаления (21.12.2026).
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 }
 
 // EmployeeFilter — список сотрудников: поиск по ФИО/ИИН/телефону, фильтры по
@@ -48,6 +49,8 @@ type EmployeeFilter struct {
 	Type         string
 	Position     string
 	IncludeFired bool
+	// Trash — корзина: только удалённые (тип и «уволенные» не фильтруются).
+	Trash bool
 	SortBy       string
 	Order        string
 	Limit        int

@@ -92,6 +92,12 @@ func CanManageEmployees(roleID int) bool {
 		roleID == authz.RoleLegal
 }
 
+// CanPurgeEmployees — удалить сотрудника из корзины навсегда / очистить
+// корзину: админ, руководство, кадры (21.12.2026).
+func CanPurgeEmployees(roleID int) bool {
+	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleManagement || roleID == authz.RoleHR
+}
+
 // CanManageHRTemplates — загрузка шаблонов кадровых документов.
 func CanManageHRTemplates(roleID int) bool {
 	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleHR
@@ -148,8 +154,6 @@ func normalizeEmployee(e *models.Employee) error {
 		return invalid("Укажите ФИО")
 	case e.Address == "":
 		return invalid("Укажите адрес проживания")
-	case e.EmergencyName == "" || e.EmergencyRelation == "":
-		return invalid("Укажите экстренный контакт: ФИО и кем приходится")
 	case e.Position == "":
 		return invalid("Укажите должность")
 	}
@@ -172,11 +176,16 @@ func normalizeEmployee(e *models.Employee) error {
 		return invalid("Телефон в формате +7 XXX XXX XX XX")
 	}
 	e.Phone = phone
-	ePhone, ok := normalizeKZPhone(e.EmergencyPhone)
-	if !ok {
-		return invalid("Телефон экстренного контакта в формате +7 XXX XXX XX XX")
+	// Экстренный контакт необязателен (21.12.2026); телефон, если указан, — по формату.
+	if strings.TrimSpace(e.EmergencyPhone) == "" {
+		e.EmergencyPhone = ""
+	} else {
+		ePhone, ok := normalizeKZPhone(e.EmergencyPhone)
+		if !ok {
+			return invalid("Телефон экстренного контакта в формате +7 XXX XXX XX XX")
+		}
+		e.EmergencyPhone = ePhone
 	}
-	e.EmergencyPhone = ePhone
 	if e.Email != "" && !strings.Contains(e.Email, "@") {
 		return invalid("Неверный email")
 	}
@@ -287,6 +296,76 @@ func (s *EmployeeService) Update(ctx context.Context, e *models.Employee, roleID
 		return nil, err
 	}
 	return s.repo.GetByID(ctx, e.ID)
+}
+
+// Delete — в корзину (карточка, документы и файлы сохраняются).
+func (s *EmployeeService) Delete(ctx context.Context, id, roleID int) error {
+	if !CanManageEmployees(roleID) {
+		return ErrForbidden
+	}
+	ok, err := s.repo.SoftDelete(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Restore — вернуть из корзины.
+func (s *EmployeeService) Restore(ctx context.Context, id, roleID int) error {
+	if !CanManageEmployees(roleID) {
+		return ErrForbidden
+	}
+	ok, err := s.repo.Restore(ctx, id)
+	if err != nil {
+		if errors.Is(err, repositories.ErrEmployeeIINTaken) {
+			return invalid("Нельзя восстановить: среди сотрудников уже есть человек с таким ИИН")
+		}
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Purge — удалить из корзины навсегда (с фото и файлами карточки).
+func (s *EmployeeService) Purge(ctx context.Context, id, roleID int) error {
+	if !CanPurgeEmployees(roleID) {
+		return ErrForbidden
+	}
+	keys, found, err := s.repo.Purge(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrNotFound
+	}
+	for _, k := range keys {
+		_ = s.store.Delete(ctx, k)
+	}
+	return nil
+}
+
+// EmptyTrash — очистить корзину; возвращает, сколько удалено.
+func (s *EmployeeService) EmptyTrash(ctx context.Context, roleID int) (int, error) {
+	if !CanPurgeEmployees(roleID) {
+		return 0, ErrForbidden
+	}
+	ids, err := s.repo.TrashIDs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		if err := s.Purge(ctx, id, roleID); err != nil && !errors.Is(err, ErrNotFound) {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 const employeePhotoMaxBytes = 5 << 20

@@ -33,7 +33,8 @@ const employeeSelect = `
 	       COALESCE(e.photo_key, ''), e.user_id,
 	       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.last_name, u.first_name)), ''), u.email, ''),
 	       e.branch_id, COALESCE(b.name, ''), e.created_at, e.updated_at,
-	       COALESCE(e.id_doc_number, ''), COALESCE(to_char(e.id_doc_issued_at, 'YYYY-MM-DD'), ''), COALESCE(e.id_doc_issued_by, '')
+	       COALESCE(e.id_doc_number, ''), COALESCE(to_char(e.id_doc_issued_at, 'YYYY-MM-DD'), ''), COALESCE(e.id_doc_issued_by, ''),
+	       e.deleted_at
 	FROM employees e
 	LEFT JOIN users u ON u.id = e.user_id
 	LEFT JOIN branches b ON b.id = e.branch_id
@@ -46,7 +47,7 @@ func scanEmployee(row interface{ Scan(...any) error }) (*models.Employee, error)
 		&e.EmergencyName, &e.EmergencyRelation, &e.EmergencyPhone, &e.Position, &e.Salary,
 		&e.HiredAt, &e.FiredAt, &e.Type, &e.PhotoKey, &userID, &e.UserName,
 		&branchID, &e.BranchName, &e.CreatedAt, &e.UpdatedAt,
-		&e.IDDocNumber, &e.IDDocIssuedAt, &e.IDDocIssuedBy); err != nil {
+		&e.IDDocNumber, &e.IDDocIssuedAt, &e.IDDocIssuedBy, &e.DeletedAt); err != nil {
 		return nil, err
 	}
 	e.UserID = nullIntPtr(userID)
@@ -57,6 +58,9 @@ func scanEmployee(row interface{ Scan(...any) error }) (*models.Employee, error)
 
 func employeeWhere(f models.EmployeeFilter) (string, []any) {
 	where := []string{"e.deleted_at IS NULL"}
+	if f.Trash {
+		where = []string{"e.deleted_at IS NOT NULL"}
+	}
 	args := []any{}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		args = append(args, "%"+strings.ToLower(q)+"%")
@@ -68,7 +72,9 @@ func employeeWhere(f models.EmployeeFilter) (string, []any) {
 		}
 		where = append(where, cond+")")
 	}
-	if f.Type != "" {
+	if f.Trash {
+		// в корзине — все удалённые, включая уволенных
+	} else if f.Type != "" {
 		args = append(args, f.Type)
 		where = append(where, fmt.Sprintf("e.employee_type = $%d", len(args)))
 	} else if !f.IncludeFired {
@@ -218,6 +224,95 @@ func (r *EmployeeRepository) Update(ctx context.Context, e *models.Employee) err
 func (r *EmployeeRepository) SetContacts(ctx context.Context, id int, phone, email string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE employees SET phone = $2, email = NULLIF($3, ''), updated_at = NOW() WHERE id = $1`, id, phone, email)
 	return err
+}
+
+// ─── Корзина сотрудников (21.12.2026) ──────────────────────────────────────
+
+// SoftDelete — в корзину. false — сотрудника нет или он уже в корзине.
+func (r *EmployeeRepository) SoftDelete(ctx context.Context, id int) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE employees SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// Restore — из корзины. ErrEmployeeIINTaken — ИИН уже занят действующим.
+func (r *EmployeeRepository) Restore(ctx context.Context, id int) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE employees SET deleted_at = NULL, updated_at = NOW() WHERE id = $1 AND deleted_at IS NOT NULL`, id)
+	if err != nil {
+		if isUniqueIINViolation(err) {
+			return false, ErrEmployeeIINTaken
+		}
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// TrashIDs — все сотрудники в корзине.
+func (r *EmployeeRepository) TrashIDs(ctx context.Context) ([]int, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM employees WHERE deleted_at IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// Purge — удалить из корзины навсегда. Возвращает ключи файлов (фото, файлы
+// карточки) для удаления из хранилища. Кадровые документы сотрудника
+// помечаются удалёнными, а не стираются. found=false — не в корзине.
+func (r *EmployeeRepository) Purge(ctx context.Context, id int) (keys []string, found bool, err error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var photo string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(photo_key, '') FROM employees WHERE id = $1 AND deleted_at IS NOT NULL FOR UPDATE`, id).Scan(&photo); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if photo != "" {
+		keys = append(keys, photo)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT file_key FROM employee_files WHERE employee_id = $1`, id)
+	if err != nil {
+		return nil, false, err
+	}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	rows.Close()
+	if _, err := tx.ExecContext(ctx, `UPDATE documents SET deleted_at = NOW() WHERE employee_id = $1 AND deleted_at IS NULL`, id); err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM employees WHERE id = $1 AND deleted_at IS NOT NULL`, id); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return keys, true, nil
 }
 
 func (r *EmployeeRepository) SetPhoto(ctx context.Context, id int, key string) error {

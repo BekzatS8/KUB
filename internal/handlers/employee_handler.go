@@ -68,6 +68,7 @@ func (h *EmployeeHandler) List(c *gin.Context) {
 		Type:         strings.TrimSpace(c.Query("type")),
 		Position:     c.Query("position"),
 		IncludeFired: c.Query("include_fired") == "true" || c.Query("include_fired") == "1",
+		Trash:        c.Query("trash") == "true" || c.Query("trash") == "1",
 		SortBy:       c.Query("sort_by"),
 		Order:        c.Query("order"),
 		Limit:        size,
@@ -78,6 +79,59 @@ func (h *EmployeeHandler) List(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": total, "page": page, "size": size})
+}
+
+// DELETE /employees/:id — в корзину.
+func (h *EmployeeHandler) Delete(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	if err := h.svc.Delete(c.Request.Context(), id, roleID); err != nil {
+		writeEmployeeError(c, err, "Failed to delete employee")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// POST /employees/:id/restore — из корзины.
+func (h *EmployeeHandler) Restore(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	if err := h.svc.Restore(c.Request.Context(), id, roleID); err != nil {
+		writeEmployeeError(c, err, "Failed to restore employee")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// DELETE /employees/:id/purge — удалить из корзины навсегда.
+func (h *EmployeeHandler) Purge(c *gin.Context) {
+	id, ok := employeeID(c)
+	if !ok {
+		return
+	}
+	_, roleID := getUserAndRole(c)
+	if err := h.svc.Purge(c.Request.Context(), id, roleID); err != nil {
+		writeEmployeeError(c, err, "Failed to purge employee")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// DELETE /employees/trash — очистить корзину.
+func (h *EmployeeHandler) EmptyTrash(c *gin.Context) {
+	_, roleID := getUserAndRole(c)
+	n, err := h.svc.EmptyTrash(c.Request.Context(), roleID)
+	if err != nil {
+		writeEmployeeError(c, err, "Failed to empty trash")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": n})
 }
 
 // GET /employees/positions

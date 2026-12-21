@@ -52,6 +52,9 @@ type LeadListFilter struct {
 	// КУБ», п.5): новые нераспределённые лиды (ещё не переданные в продажи),
 	// свои и переданные им самим (только просмотр).
 	OperatorUserID *int
+	// NoDeal — только лиды без сделки: разовая услуга без договора; в архиве
+	// «Лидов» их показываем отдельным блоком (замечание 21.12.2026).
+	NoDeal bool
 }
 
 // privateDepartmentWhere собирает условие «лид не принадлежит чужому закрытому
@@ -695,6 +698,9 @@ func buildLeadListWhere(filter LeadListFilter, startAt int) (string, []interface
 		where += fmt.Sprintf(" AND ((l.owner_id IS NULL AND l.handed_to_sales_at IS NULL) OR l.owner_id = $%d OR l.handed_to_sales_by = $%d)", idx, idx)
 		args = append(args, *filter.OperatorUserID)
 		idx++
+	}
+	if filter.NoDeal {
+		where += " AND NOT EXISTS (SELECT 1 FROM deals nd WHERE nd.lead_id = l.id)"
 	}
 	if filter.Source != "" {
 		where += fmt.Sprintf(" AND COALESCE(l.source, '') = $%d", idx)
