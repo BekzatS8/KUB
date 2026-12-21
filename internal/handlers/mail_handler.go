@@ -157,13 +157,23 @@ func (h *MailHandler) Sync(c *gin.Context) {
 // GET /mail/messages?folder_id=&page=&size=&q=
 func (h *MailHandler) Messages(c *gin.Context) {
 	userID, _ := getUserAndRole(c)
+	page, _ := strconv.Atoi(c.Query("page"))
+	size, _ := strconv.Atoi(c.Query("size"))
+	// «Избранное» / «Важное» — по всем папкам ящика (21.12.2026).
+	if view := c.Query("view"); view != "" {
+		res, err := h.svc.MessagesView(c.Request.Context(), userID, mailAccountID(c), view, c.Query("q"), page, size)
+		if err != nil {
+			writeMailError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
+		return
+	}
 	folderID, err := strconv.Atoi(c.Query("folder_id"))
 	if err != nil || folderID <= 0 {
 		badRequest(c, "Укажите папку")
 		return
 	}
-	page, _ := strconv.Atoi(c.Query("page"))
-	size, _ := strconv.Atoi(c.Query("size"))
 	res, err := h.svc.Messages(c.Request.Context(), userID, mailAccountID(c), folderID, c.Query("q"), page, size)
 	if err != nil {
 		writeMailError(c, err)
@@ -195,8 +205,9 @@ func (h *MailHandler) UpdateFlags(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Seen    *bool `json:"seen"`
-		Flagged *bool `json:"flagged"`
+		Seen      *bool `json:"seen"`
+		Flagged   *bool `json:"flagged"`
+		Important *bool `json:"important"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "Некорректные данные")
@@ -206,6 +217,12 @@ func (h *MailHandler) UpdateFlags(c *gin.Context) {
 	if err != nil {
 		writeMailError(c, err)
 		return
+	}
+	if in.Important != nil {
+		if m, err = h.svc.SetImportantFlag(c.Request.Context(), userID, id, *in.Important); err != nil {
+			writeMailError(c, err)
+			return
+		}
 	}
 	c.JSON(http.StatusOK, m)
 }
@@ -326,4 +343,86 @@ func (h *MailHandler) Send(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// POST /mail/messages/bulk {account_id, ids, action, dest_folder_id} —
+// действие над выбранными письмами (21.12.2026).
+func (h *MailHandler) Bulk(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	var in services.MailBulkInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "Некорректные данные")
+		return
+	}
+	if in.AccountID == 0 {
+		in.AccountID = mailAccountID(c)
+	}
+	res, err := h.svc.Bulk(c.Request.Context(), userID, in)
+	if err != nil {
+		writeMailError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// POST /mail/folders {name} — своя папка.
+func (h *MailHandler) CreateFolder(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "Некорректные данные")
+		return
+	}
+	f, err := h.svc.CreateFolder(c.Request.Context(), userID, mailAccountID(c), in.Name)
+	if err != nil {
+		writeMailError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, f)
+}
+
+func mailFolderID(c *gin.Context) (int, bool) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		badRequest(c, "Некорректная папка")
+		return 0, false
+	}
+	return id, true
+}
+
+// PATCH /mail/folders/:id {name}
+func (h *MailHandler) RenameFolder(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	id, ok := mailFolderID(c)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "Некорректные данные")
+		return
+	}
+	if err := h.svc.RenameFolder(c.Request.Context(), userID, mailAccountID(c), id, in.Name); err != nil {
+		writeMailError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// DELETE /mail/folders/:id — письма уходят в корзину.
+func (h *MailHandler) DeleteFolder(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	id, ok := mailFolderID(c)
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteFolder(c.Request.Context(), userID, mailAccountID(c), id); err != nil {
+		writeMailError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

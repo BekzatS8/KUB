@@ -687,3 +687,72 @@ func (h *ManagerReportHandler) Search(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "count": len(items)})
 }
+
+// ShareReport — POST /reports/table/report/:id/share {user_id, mode}: админ
+// копирует (mode=copy) или передаёт (mode=move) отчёт любого сотрудника
+// другому сотруднику (обмен отчётами, 21.12.2026).
+func (h *ManagerReportHandler) ShareReport(c *gin.Context) {
+	_, roleID := getUserAndRole(c)
+	if !authz.CanManageSystem(roleID) {
+		forbidden(c, "Копировать и передавать отчёты может только администратор")
+		return
+	}
+	reportID, ok := parseReportID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		UserID int    `json:"user_id"`
+		Mode   string `json:"mode"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.UserID <= 0 || (req.Mode != "copy" && req.Mode != "move") {
+		badRequest(c, "Укажите сотрудника и действие")
+		return
+	}
+	ctx := c.Request.Context()
+	rep, err := h.repo.GetByID(ctx, reportID)
+	if err != nil {
+		internalError(c, "Не удалось загрузить отчёт")
+		return
+	}
+	if rep == nil {
+		notFound(c, NotFoundCode, "Отчёт не найден")
+		return
+	}
+	name, err := h.repo.ActiveUserName(ctx, req.UserID)
+	if err != nil {
+		internalError(c, "Не удалось найти сотрудника")
+		return
+	}
+	if name == "" {
+		badRequest(c, "Сотрудник не найден или заблокирован")
+		return
+	}
+	if req.Mode == "move" {
+		if rep.UserID == req.UserID {
+			badRequest(c, "Отчёт уже у этого сотрудника")
+			return
+		}
+		moved, err := h.repo.TransferTo(ctx, reportID, req.UserID)
+		if err != nil {
+			internalError(c, "Не удалось передать отчёт")
+			return
+		}
+		if !moved {
+			notFound(c, NotFoundCode, "Отчёт не найден")
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "report_id": reportID, "user_name": name})
+		return
+	}
+	title := rep.Title
+	if rep.UserID == req.UserID {
+		title = normalizeTitle(title + " (копия)")
+	}
+	created, err := h.repo.Create(ctx, req.UserID, title, rep.Content)
+	if err != nil {
+		internalError(c, "Не удалось скопировать отчёт")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "report_id": created.ID, "user_name": name})
+}

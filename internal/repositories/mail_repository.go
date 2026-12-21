@@ -70,6 +70,7 @@ type MailMessage struct {
 	Seen            bool                    `json:"seen"`
 	Flagged         bool                    `json:"flagged"`
 	Answered        bool                    `json:"answered"`
+	Important       bool                    `json:"important"`
 	HasAttachments  bool                    `json:"has_attachments"`
 	Snippet         string                  `json:"snippet"`
 	BodyLoaded      bool                    `json:"-"`
@@ -374,9 +375,10 @@ func (r *MailRepository) UpsertHeaders(ctx context.Context, accountID, folderID 
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO mail_messages (account_id, folder_id, uid, message_id, in_reply_to, subject,
-			from_name, from_addr, to_addrs, cc_addrs, sent_at, size, seen, flagged, answered, has_attachments)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-		ON CONFLICT (folder_id, uid) DO UPDATE SET seen = EXCLUDED.seen, flagged = EXCLUDED.flagged, answered = EXCLUDED.answered`)
+			from_name, from_addr, to_addrs, cc_addrs, sent_at, size, seen, flagged, answered, has_attachments, important)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+		ON CONFLICT (folder_id, uid) DO UPDATE SET seen = EXCLUDED.seen, flagged = EXCLUDED.flagged, answered = EXCLUDED.answered,
+			important = EXCLUDED.important`)
 	if err != nil {
 		return err
 	}
@@ -390,7 +392,7 @@ func (r *MailRepository) UpsertHeaders(ctx context.Context, accountID, folderID 
 		}
 		if _, err := stmt.ExecContext(ctx, accountID, folderID, int64(h.UID), cleanText(h.MessageID), cleanText(h.InReplyTo),
 			cleanText(h.Subject), cleanText(h.From.Name), cleanText(h.From.Email), string(to), string(cc), date, h.Size,
-			h.Seen, h.Flagged, h.Answered, h.HasAttachments); err != nil {
+			h.Seen, h.Flagged, h.Answered, h.HasAttachments, h.Important); err != nil {
 			return fmt.Errorf("upsert uid %d: %w", h.UID, err)
 		}
 	}
@@ -443,14 +445,14 @@ func (r *MailRepository) ApplyFlags(ctx context.Context, folderID int, flags map
 		}
 	}
 	if len(flags) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `UPDATE mail_messages SET seen = $3, flagged = $4, answered = $5
-			WHERE folder_id = $1 AND uid = $2 AND (seen, flagged, answered) IS DISTINCT FROM ($3, $4, $5)`)
+		stmt, err := tx.PrepareContext(ctx, `UPDATE mail_messages SET seen = $3, flagged = $4, answered = $5, important = $6
+			WHERE folder_id = $1 AND uid = $2 AND (seen, flagged, answered, important) IS DISTINCT FROM ($3, $4, $5, $6)`)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for uid, f := range flags {
-			if _, err := stmt.ExecContext(ctx, folderID, int64(uid), f.Seen, f.Flagged, f.Answered); err != nil {
+			if _, err := stmt.ExecContext(ctx, folderID, int64(uid), f.Seen, f.Flagged, f.Answered, f.Important); err != nil {
 				return err
 			}
 		}
@@ -460,7 +462,7 @@ func (r *MailRepository) ApplyFlags(ctx context.Context, folderID int, flags map
 
 const mailMessageListCols = `id, account_id, folder_id, uid, message_id, in_reply_to, references_hdr, subject,
 	from_name, from_addr, to_addrs, cc_addrs, sent_at, size, seen, flagged, answered, has_attachments, snippet,
-	body_loaded, has_remote_images, attachments`
+	body_loaded, has_remote_images, attachments, important`
 
 func scanMailMessage(s interface{ Scan(...any) error }, withBody bool) (*MailMessage, error) {
 	var m MailMessage
@@ -468,7 +470,7 @@ func scanMailMessage(s interface{ Scan(...any) error }, withBody bool) (*MailMes
 	var to, cc, atts []byte
 	dest := []any{&m.ID, &m.AccountID, &m.FolderID, &uid, &m.MessageID, &m.InReplyTo, &m.References, &m.Subject,
 		&m.From.Name, &m.From.Email, &to, &cc, &m.SentAt, &m.Size, &m.Seen, &m.Flagged, &m.Answered, &m.HasAttachments, &m.Snippet,
-		&m.BodyLoaded, &m.HasRemoteImages, &atts}
+		&m.BodyLoaded, &m.HasRemoteImages, &atts, &m.Important}
 	if withBody {
 		dest = append(dest, &m.BodyText, &m.BodyHTML)
 	}
@@ -493,8 +495,45 @@ func scanMailMessage(s interface{ Scan(...any) error }, withBody bool) (*MailMes
 // ListMessages — письма папки, новые сверху; q — поиск по теме, отправителю,
 // получателям и началу текста.
 func (r *MailRepository) ListMessages(ctx context.Context, folderID int, q string, limit, offset int) ([]*MailMessage, int, error) {
-	where := `folder_id = $1`
-	args := []any{folderID}
+	return r.listMessages(ctx, `folder_id = $1`, folderID, q, limit, offset)
+}
+
+// ListMessagesView — «Избранное» (view=starred) или «Важное» (view=important)
+// по всем папкам ящика (21.12.2026).
+func (r *MailRepository) ListMessagesView(ctx context.Context, accountID int, view, q string, limit, offset int) ([]*MailMessage, int, error) {
+	cond := `account_id = $1 AND flagged`
+	if view == "important" {
+		cond = `account_id = $1 AND important`
+	}
+	return r.listMessages(ctx, cond, accountID, q, limit, offset)
+}
+
+// MessagesByIDs — письма ящика по списку id (массовые действия).
+func (r *MailRepository) MessagesByIDs(ctx context.Context, accountID int, ids []int64) ([]*MailMessage, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+mailMessageListCols+` FROM mail_messages WHERE account_id = $1 AND id = ANY($2)`, accountID, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*MailMessage{}
+	for rows.Next() {
+		m, err := scanMailMessage(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SetImportant — «Важное» в кэше.
+func (r *MailRepository) SetImportant(ctx context.Context, id int64, on bool) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE mail_messages SET important = $2 WHERE id = $1`, id, on)
+	return err
+}
+
+func (r *MailRepository) listMessages(ctx context.Context, where string, key any, q string, limit, offset int) ([]*MailMessage, int, error) {
+	args := []any{key}
 	if q = strings.TrimSpace(q); q != "" {
 		args = append(args, "%"+strings.ToLower(q)+"%")
 		where += ` AND (LOWER(subject) LIKE $2 OR LOWER(from_name) LIKE $2 OR LOWER(from_addr) LIKE $2

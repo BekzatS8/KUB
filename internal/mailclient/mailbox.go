@@ -56,12 +56,14 @@ type Header struct {
 	Seen           bool
 	Flagged        bool
 	Answered       bool
+	Important      bool
 	HasAttachments bool
 }
 
-// Flags — флаги письма.
+// Flags — флаги письма. Flagged — «Избранное» (звёздочка, \Flagged),
+// Important — «Важное» (ключевое слово $Important, 21.12.2026).
 type Flags struct {
-	Seen, Flagged, Answered bool
+	Seen, Flagged, Answered, Important bool
 }
 
 var roleNames = map[string]string{
@@ -210,7 +212,7 @@ func (s *Session) fetchHeaders(set imap.NumSet) ([]Header, error) {
 func headerFrom(uid imap.UID, flags []imap.Flag, env *imap.Envelope, internal time.Time, size int64, bs imap.BodyStructure) Header {
 	h := Header{UID: uint32(uid), Size: size, Date: internal}
 	fl := flagsOf(flags)
-	h.Seen, h.Flagged, h.Answered = fl.Seen, fl.Flagged, fl.Answered
+	h.Seen, h.Flagged, h.Answered, h.Important = fl.Seen, fl.Flagged, fl.Answered, fl.Important
 	if env != nil {
 		h.Subject = env.Subject
 		h.MessageID = env.MessageID
@@ -253,6 +255,10 @@ func flagsOf(flags []imap.Flag) Flags {
 			f.Flagged = true
 		case imap.FlagAnswered:
 			f.Answered = true
+		default:
+			if strings.EqualFold(string(fl), string(FlagImportant)) {
+				f.Important = true
+			}
 		}
 	}
 	return f
@@ -322,6 +328,14 @@ var ErrNotFound = fmt.Errorf("mail: message not found")
 
 // SetFlag ставит или снимает флаг письма.
 func (s *Session) SetFlag(path string, uid uint32, flag imap.Flag, on bool) error {
+	return s.SetFlagMany(path, []uint32{uid}, flag, on)
+}
+
+// SetFlagMany — флаг сразу у нескольких писем папки (одна команда STORE).
+func (s *Session) SetFlagMany(path string, uids []uint32, flag imap.Flag, on bool) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	if err := s.ensureWritable(path); err != nil {
 		return err
 	}
@@ -329,22 +343,39 @@ func (s *Session) SetFlag(path string, uid uint32, flag imap.Flag, on bool) erro
 	if !on {
 		op = imap.StoreFlagsDel
 	}
-	return s.c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{flag}}, nil).Close()
+	return s.c.Store(uidSet(uids), &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{flag}}, nil).Close()
 }
 
-// Seen / Flagged / Answered — флаги для SetFlag.
+func uidSet(uids []uint32) imap.UIDSet {
+	var set imap.UIDSet
+	for _, u := range uids {
+		set.AddNum(imap.UID(u))
+	}
+	return set
+}
+
+// Seen / Flagged / Answered / Important — флаги для SetFlag.
 var (
-	FlagSeen     = imap.FlagSeen
-	FlagFlagged  = imap.FlagFlagged
-	FlagAnswered = imap.FlagAnswered
+	FlagSeen      = imap.FlagSeen
+	FlagFlagged   = imap.FlagFlagged
+	FlagAnswered  = imap.FlagAnswered
+	FlagImportant = imap.Flag("$Important")
 )
 
 // Move переносит письмо в другую папку.
 func (s *Session) Move(path string, uid uint32, dest string) error {
+	return s.MoveMany(path, []uint32{uid}, dest)
+}
+
+// MoveMany переносит несколько писем папки.
+func (s *Session) MoveMany(path string, uids []uint32, dest string) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	if err := s.ensureWritable(path); err != nil {
 		return err
 	}
-	set := imap.UIDSetNum(imap.UID(uid))
+	set := uidSet(uids)
 	if s.hasCap(imap.CapMove) {
 		if _, err := s.c.Move(set, dest).Wait(); err != nil {
 			return fmt.Errorf("move: %w", err)
@@ -354,19 +385,52 @@ func (s *Session) Move(path string, uid uint32, dest string) error {
 	if _, err := s.c.Copy(set, dest).Wait(); err != nil {
 		return fmt.Errorf("copy: %w", err)
 	}
-	return s.expunge(uid)
+	return s.expungeSet(set)
+}
+
+// MoveAll переносит все письма папки (перед её удалением).
+func (s *Session) MoveAll(path, dest string) error {
+	if err := s.ensureWritable(path); err != nil {
+		return err
+	}
+	var set imap.SeqSet
+	set.AddRange(1, 0) // 1:*
+	if s.hasCap(imap.CapMove) {
+		if _, err := s.c.Move(set, dest).Wait(); err != nil {
+			return fmt.Errorf("move all: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.c.Copy(set, dest).Wait(); err != nil {
+		return fmt.Errorf("copy all: %w", err)
+	}
+	if err := s.c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
+		return err
+	}
+	return s.c.Expunge().Close()
 }
 
 // Delete удаляет письмо из папки окончательно.
 func (s *Session) Delete(path string, uid uint32) error {
+	return s.DeleteMany(path, []uint32{uid})
+}
+
+// DeleteMany — окончательно удалить несколько писем папки.
+func (s *Session) DeleteMany(path string, uids []uint32) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	if err := s.ensureWritable(path); err != nil {
 		return err
 	}
-	return s.expunge(uid)
+	return s.expungeSet(uidSet(uids))
 }
 
 func (s *Session) expunge(uid uint32) error {
-	set := imap.UIDSetNum(imap.UID(uid))
+	return s.expungeSet(imap.UIDSetNum(imap.UID(uid)))
+}
+
+func (s *Session) expungeSet(set imap.UIDSet) error {
 	if err := s.c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
 		return fmt.Errorf("mark deleted: %w", err)
 	}
@@ -398,5 +462,23 @@ func (s *Session) Append(path string, raw []byte, seen bool) error {
 // CreateFolder создаёт папку (например, «Sent», если её нет).
 func (s *Session) CreateFolder(path string) error {
 	return s.c.Create(path, nil).Wait()
+}
+
+// RenameFolder переименовывает папку.
+func (s *Session) RenameFolder(path, newPath string) error {
+	if s.selected == path {
+		_ = s.c.Unselect().Wait()
+		s.selected = ""
+	}
+	return s.c.Rename(path, newPath, nil).Wait()
+}
+
+// DeleteFolder удаляет папку вместе с письмами.
+func (s *Session) DeleteFolder(path string) error {
+	if s.selected == path {
+		_ = s.c.Unselect().Wait()
+		s.selected = ""
+	}
+	return s.c.Delete(path).Wait()
 }
 

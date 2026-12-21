@@ -21,6 +21,7 @@ type ExtraHandlers struct {
 	Settings  *handlers.SettingsExtrasHandler
 	Templates *handlers.ClientTemplatesHandler
 	Activity  *handlers.ActivityHandler
+	LeadBulk  *handlers.LeadBulkHandler
 }
 
 // RegisterSitePublicRoutes — API для сервера сайта kubvisa.kz (07.12.2026).
@@ -47,6 +48,11 @@ func RegisterSitePublicRoutes(r *gin.Engine, h *handlers.SiteIntegrationHandler)
 // после SetupRoutes: там на движок вешаются authMiddleware и ReadOnlyGuard, и
 // только маршруты, добавленные после этого, их получают.
 func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
+	// Массовые действия с лидами и очистка корзины (21.12.2026); права — в обработчике.
+	if h.LeadBulk != nil {
+		r.POST("/leads/bulk", h.LeadBulk.Bulk)
+		r.DELETE("/leads/trash", h.LeadBulk.EmptyTrash)
+	}
 	// Замечания 13.12.2026: логотип организации, соцсети и интересы в профиле.
 	if h.Settings != nil {
 		r.GET("/api/v1/organization/logo", h.Settings.OrgLogo)
@@ -60,6 +66,9 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 	if h.Activity != nil {
 		r.GET("/api/v1/activity", h.Activity.List)
 		r.GET("/api/v1/feed/all", middleware.RequirePermission("feed.view", "feed"), h.Activity.Unified)
+		// Удалить из ленты / очистить ленту — только админ (21.12.2026).
+		r.POST("/api/v1/feed/all/hide", middleware.RequireRoles(authz.RoleSystemAdmin), h.Activity.HideItems)
+		r.POST("/api/v1/feed/all/clear", middleware.RequireRoles(authz.RoleSystemAdmin), h.Activity.ClearAll)
 	}
 	// Шаблоны документов клиентов из настроек (без программиста).
 	if h.Templates != nil {
@@ -103,6 +112,10 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			m.PATCH("/account", h.Mail.UpdateSignature)
 			m.DELETE("/account", h.Mail.DeleteAccount)
 			m.GET("/folders", h.Mail.Folders)
+			m.POST("/folders", h.Mail.CreateFolder)
+			m.PATCH("/folders/:id", h.Mail.RenameFolder)
+			m.DELETE("/folders/:id", h.Mail.DeleteFolder)
+			m.POST("/messages/bulk", h.Mail.Bulk)
 			m.POST("/sync", h.Mail.Sync)
 			m.GET("/unread-count", h.Mail.UnreadCount)
 			m.GET("/messages", h.Mail.Messages)

@@ -649,6 +649,8 @@ func SetupRoutes(
 			// экспорт в Excel — руководство/админ/КК; правка/удаление чужого — админ
 			reportTables.GET("/report/:id/export", managerReportHandler.ExportReport)
 			reportTables.PUT("/report/:id", managerReportHandler.SaveReport)
+			// копировать / передать отчёт другому сотруднику — админ (21.12.2026)
+			reportTables.POST("/report/:id/share", managerReportHandler.ShareReport)
 			reportTables.DELETE("/report/:id", managerReportHandler.DeleteReport)
 		}
 	}

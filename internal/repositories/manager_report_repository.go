@@ -629,3 +629,30 @@ func (r *ManagerReportRepository) AppendRows(ctx context.Context, id, userID int
 	}
 	return true, tx.Commit()
 }
+
+// TransferTo отдаёт отчёт другому сотруднику (обмен отчётами, 21.12.2026):
+// отчёт встаёт первым в его списке.
+func (r *ManagerReportRepository) TransferTo(ctx context.Context, id, toUserID int) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE manager_reports SET user_id = $2, updated_at = NOW(),
+		       position = (SELECT COALESCE(MIN(position), 1) - 1 FROM manager_reports
+		                   WHERE user_id = $2 AND deleted_at IS NULL)
+		WHERE id = $1 AND deleted_at IS NULL`, id, toUserID)
+	if err != nil {
+		return false, fmt.Errorf("transfer manager report: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ActiveUserName — имя активного сотрудника ("" — нет такого или заблокирован).
+func (r *ManagerReportRepository) ActiveUserName(ctx context.Context, userID int) (string, error) {
+	var name string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(NULLIF(TRIM(CONCAT_WS(' ', last_name, first_name)), ''), email)
+		FROM users WHERE id = $1 AND COALESCE(is_active, TRUE)`, userID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}

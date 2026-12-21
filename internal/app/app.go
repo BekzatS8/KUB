@@ -736,6 +736,7 @@ func Run() {
 		Calendar:  handlers.NewCalendarHandler(services.NewCalendarService(calendarRepo, leadService)),
 		Reminders: handlers.NewReminderHandler(services.NewReminderService(repositories.NewReminderRepository(db), calendarRepo)),
 		Employees: handlers.NewEmployeeHandler(employeeService),
+		LeadBulk:  handlers.NewLeadBulkHandler(leadHandler, funnelHandler, db),
 	})
 	log.Printf("[BOOT] routes mounted. Starting server...")
 

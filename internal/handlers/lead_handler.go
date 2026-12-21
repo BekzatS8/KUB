@@ -771,6 +771,7 @@ func leadListFilterFromQuery(c *gin.Context) (repositories.LeadListFilter, error
 		return repositories.LeadListFilter{}, errors.New("Invalid status_group")
 	}
 	filter.NoDeal = c.Query("no_deal") == "1" || c.Query("no_deal") == "true"
+	filter.FunnelID, _ = strconv.Atoi(c.Query("funnel_id"))
 	filter.Source = strings.ToLower(strings.TrimSpace(c.Query("source")))
 	if filter.Source != "" {
 		switch filter.Source {

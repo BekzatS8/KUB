@@ -107,7 +107,8 @@ WITH items AS (
 	          AND NOT EXISTS (SELECT 1 FROM deals sd WHERE sd.client_id = a.entity_id AND sd.deleted_at IS NULL)))
 )
 SELECT {{COLS}} FROM items
-WHERE ($4 = '' OR category = $4)
+WHERE NOT EXISTS (SELECT 1 FROM feed_hidden_items fh WHERE fh.source = items.source AND fh.item_id = items.id)
+  AND ($4 = '' OR category = $4)
   AND ($5 = '' OR (CASE WHEN source = 'event' THEN 'event' ELSE 'request' END) = $5)
   AND ($6 = '' OR status = $6)
   AND ($7 = '' OR title ILIKE '%' || $7 || '%' OR actor_name ILIKE '%' || $7 || '%'
@@ -183,7 +184,91 @@ LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa(offsetFromPage(page, size)), 
 	c.JSON(http.StatusOK, gin.H{
 		"data": out, "total": total, "page": page, "size": size,
 		"pending": pendingAll, "pending_filtered": pending, "can_see_events": elevated,
+		"can_delete": roleID == authz.RoleSystemAdmin,
 	})
+}
+
+var feedSources = map[string]string{"request": "feed_events", "user_request": "user_approval_requests", "event": "activity_events"}
+
+// HideItems — POST /api/v1/feed/all/hide {items:[{source,id}]}: админ убирает
+// выбранные записи из ленты (21.12.2026). Ожидающие решения заявки остаются.
+func (h *ActivityHandler) HideItems(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	var in struct {
+		Items []struct {
+			Source string `json:"source"`
+			ID     int64  `json:"id"`
+		} `json:"items"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || len(in.Items) == 0 {
+		badRequest(c, "Не выбрано ни одной записи")
+		return
+	}
+	if len(in.Items) > 1000 {
+		badRequest(c, "За раз можно удалить не больше 1000 записей")
+		return
+	}
+	ctx := c.Request.Context()
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		internalError(c, "Не удалось удалить")
+		return
+	}
+	defer tx.Rollback()
+	hidden, pending := 0, 0
+	for _, it := range in.Items {
+		table, ok := feedSources[it.Source]
+		if !ok || it.ID <= 0 {
+			continue
+		}
+		if table != "activity_events" {
+			var st string
+			if err := tx.QueryRowContext(ctx, `SELECT status FROM `+table+` WHERE id = $1`, it.ID).Scan(&st); err == nil && st == "pending" {
+				pending++
+				continue
+			}
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO feed_hidden_items (source, item_id, hidden_by) VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING`, it.Source, it.ID, userID)
+		if err != nil {
+			log.Printf("[feed-hide] %v", err)
+			internalError(c, "Не удалось удалить")
+			return
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			hidden++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		internalError(c, "Не удалось удалить")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"hidden": hidden, "skipped_pending": pending})
+}
+
+// ClearAll — POST /api/v1/feed/all/clear: очистить ленту целиком (кроме
+// ожидающих решения заявок).
+func (h *ActivityHandler) ClearAll(c *gin.Context) {
+	userID, _ := getUserAndRole(c)
+	ctx := c.Request.Context()
+	res, err := h.db.ExecContext(ctx, `
+		INSERT INTO feed_hidden_items (source, item_id, hidden_by)
+		SELECT 'request', id, $1::int FROM feed_events WHERE status <> 'pending'
+		UNION ALL
+		SELECT 'user_request', id, $1::int FROM user_approval_requests WHERE status <> 'pending'
+		UNION ALL
+		SELECT 'event', id, $1::int FROM activity_events
+		ON CONFLICT DO NOTHING`, userID)
+	if err != nil {
+		log.Printf("[feed-clear] %v", err)
+		internalError(c, "Не удалось очистить ленту")
+		return
+	}
+	n, _ := res.RowsAffected()
+	var pending int
+	_ = h.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM feed_events WHERE status = 'pending')
+		+ (SELECT COUNT(*) FROM user_approval_requests WHERE status = 'pending')`).Scan(&pending)
+	c.JSON(http.StatusOK, gin.H{"hidden": n, "skipped_pending": pending})
 }
 
 func validDate(s string) string {

@@ -55,6 +55,8 @@ type LeadListFilter struct {
 	// NoDeal — только лиды без сделки: разовая услуга без договора; в архиве
 	// «Лидов» их показываем отдельным блоком (замечание 21.12.2026).
 	NoDeal bool
+	// FunnelID — лиды одной воронки (список лидов у админа, 21.12.2026).
+	FunnelID int
 }
 
 // privateDepartmentWhere собирает условие «лид не принадлежит чужому закрытому
@@ -701,6 +703,11 @@ func buildLeadListWhere(filter LeadListFilter, startAt int) (string, []interface
 	}
 	if filter.NoDeal {
 		where += " AND NOT EXISTS (SELECT 1 FROM deals nd WHERE nd.lead_id = l.id)"
+	}
+	if filter.FunnelID > 0 {
+		where += fmt.Sprintf(" AND l.funnel_id = $%d", idx)
+		args = append(args, filter.FunnelID)
+		idx++
 	}
 	if filter.Source != "" {
 		where += fmt.Sprintf(" AND COALESCE(l.source, '') = $%d", idx)

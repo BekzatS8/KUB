@@ -53,7 +53,15 @@ func (s *CalendarService) List(ctx context.Context, f models.CalendarEventFilter
 	if !calendarSeesAll(roleID) {
 		uid := userID
 		f.VisibleTo = &uid
-		f.BranchID = nil
+		// Календарь встреч общий для филиала (замечание 21.12.2026).
+		branch, err := s.repo.UserBranch(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		f.VisibleBranchID = branch
+		if f.BranchID != nil && (branch == nil || *f.BranchID != *branch) {
+			f.BranchID = nil
+		}
 	}
 	items, err := s.repo.List(ctx, f)
 	if err != nil {

@@ -125,6 +125,9 @@ type mailStore interface {
 	SetMessageFlags(ctx context.Context, id int64, seen, flagged, answered bool) error
 	AdjustUnread(ctx context.Context, folderID, delta int) error
 	DeleteMessage(ctx context.Context, m *repositories.MailMessage) error
+	ListMessagesView(ctx context.Context, accountID int, view, q string, limit, offset int) ([]*repositories.MailMessage, int, error)
+	MessagesByIDs(ctx context.Context, accountID int, ids []int64) ([]*repositories.MailMessage, error)
+	SetImportant(ctx context.Context, id int64, on bool) error
 }
 
 type MailService struct {
@@ -1003,4 +1006,386 @@ func (s *MailService) RunWorker(ctx context.Context, every time.Duration) {
 			}
 		}
 	}
+}
+
+// ---- Замечания 21.12.2026: папки, массовые действия, «Важное» и «Избранное».
+
+// MessagesView — «Избранное» (starred) или «Важное» (important) по всему ящику.
+func (s *MailService) MessagesView(ctx context.Context, userID, accountID int, view, q string, page, size int) (*MessagePage, error) {
+	if view != "starred" && view != "important" {
+		return nil, mailErr("Неизвестный раздел почты")
+	}
+	a, err := s.account(ctx, userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if size <= 0 || size > mailPageMax {
+		size = 50
+	}
+	if page < 1 {
+		page = 1
+	}
+	items, total, err := s.repo.ListMessagesView(ctx, a.ID, view, q, size, (page-1)*size)
+	if err != nil {
+		return nil, err
+	}
+	return &MessagePage{Items: items, Total: total}, nil
+}
+
+// SetImportantFlag — «Важное» у одного письма.
+func (s *MailService) SetImportantFlag(ctx context.Context, userID int, id int64, on bool) (*repositories.MailMessage, error) {
+	a, f, m, err := s.message(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	if m.Important == on {
+		return m, nil
+	}
+	err = s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		if err := sess.SetFlag(f.Path, m.UID, mailclient.FlagImportant, on); err != nil {
+			return err
+		}
+		m.Important = on
+		return s.repo.SetImportant(ctx, m.ID, on)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// MailBulkInput — действие над выбранными письмами.
+type MailBulkInput struct {
+	AccountID    int     `json:"account_id"`
+	IDs          []int64 `json:"ids"`
+	Action       string  `json:"action"` // read, unread, star, unstar, important, unimportant, move, spam, delete
+	DestFolderID int     `json:"dest_folder_id"`
+}
+
+// MailBulkResult — сколько писем обработано.
+type MailBulkResult struct {
+	Done int `json:"done"`
+}
+
+const mailBulkMax = 500
+
+// Bulk — массовое действие: письма группируются по папкам, всё — в одной
+// сессии с ящиком.
+func (s *MailService) Bulk(ctx context.Context, userID int, in MailBulkInput) (*MailBulkResult, error) {
+	if len(in.IDs) == 0 {
+		return nil, mailErr("Не выбрано ни одного письма")
+	}
+	if len(in.IDs) > mailBulkMax {
+		return nil, mailErr("За раз можно обработать не больше %d писем", mailBulkMax)
+	}
+	a, err := s.account(ctx, userID, in.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := s.repo.MessagesByIDs(ctx, a.ID, in.IDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(msgs) == 0 {
+		return nil, ErrNotFound
+	}
+	folders := map[int]*repositories.MailFolder{}
+	byFolder := map[int][]*repositories.MailMessage{}
+	for _, m := range msgs {
+		if _, ok := folders[m.FolderID]; !ok {
+			f, err := s.repo.Folder(ctx, a.ID, m.FolderID)
+			if err != nil {
+				return nil, err
+			}
+			folders[m.FolderID] = f
+		}
+		byFolder[m.FolderID] = append(byFolder[m.FolderID], m)
+	}
+
+	var dest *repositories.MailFolder
+	switch in.Action {
+	case "read", "unread", "star", "unstar", "important", "unimportant", "delete":
+	case "move":
+		dest, err = s.repo.Folder(ctx, a.ID, in.DestFolderID)
+		if errors.Is(err, repositories.ErrMailNotFound) {
+			return nil, mailErr("Папка не найдена")
+		}
+		if err != nil {
+			return nil, err
+		}
+	case "spam":
+		dest, err = s.repo.FolderByRole(ctx, a.ID, mailclient.RoleJunk)
+		if errors.Is(err, repositories.ErrMailNotFound) {
+			return nil, mailErr("В ящике нет папки «Спам»")
+		}
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, mailErr("Неизвестное действие")
+	}
+	var trash *repositories.MailFolder
+	if in.Action == "delete" {
+		trash, err = s.repo.FolderByRole(ctx, a.ID, mailclient.RoleTrash)
+		if err != nil && !errors.Is(err, repositories.ErrMailNotFound) {
+			return nil, err
+		}
+	}
+
+	done := 0
+	err = s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		for fid, list := range byFolder {
+			f := folders[fid]
+			uids := make([]uint32, len(list))
+			for i, m := range list {
+				uids[i] = m.UID
+			}
+			switch in.Action {
+			case "read", "unread":
+				on := in.Action == "read"
+				if err := sess.SetFlagMany(f.Path, uids, mailclient.FlagSeen, on); err != nil {
+					return err
+				}
+				for _, m := range list {
+					if m.Seen != on {
+						delta := 1
+						if on {
+							delta = -1
+						}
+						_ = s.repo.AdjustUnread(ctx, f.ID, delta)
+						m.Seen = on
+						_ = s.repo.SetMessageFlags(ctx, m.ID, m.Seen, m.Flagged, m.Answered)
+					}
+				}
+			case "star", "unstar":
+				on := in.Action == "star"
+				if err := sess.SetFlagMany(f.Path, uids, mailclient.FlagFlagged, on); err != nil {
+					return err
+				}
+				for _, m := range list {
+					m.Flagged = on
+					_ = s.repo.SetMessageFlags(ctx, m.ID, m.Seen, m.Flagged, m.Answered)
+				}
+			case "important", "unimportant":
+				on := in.Action == "important"
+				if err := sess.SetFlagMany(f.Path, uids, mailclient.FlagImportant, on); err != nil {
+					return err
+				}
+				for _, m := range list {
+					_ = s.repo.SetImportant(ctx, m.ID, on)
+				}
+			case "move", "spam", "delete":
+				target := dest
+				if in.Action == "delete" {
+					target = trash
+					if f.Role == mailclient.RoleTrash {
+						target = nil // из корзины — окончательно
+					}
+				}
+				if target != nil && target.ID == f.ID {
+					continue
+				}
+				if target != nil {
+					if err := sess.MoveMany(f.Path, uids, target.Path); err != nil {
+						return err
+					}
+				} else if err := sess.DeleteMany(f.Path, uids); err != nil {
+					return err
+				}
+				for _, m := range list {
+					_ = s.repo.DeleteMessage(ctx, m)
+				}
+			}
+			done += len(list)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &MailBulkResult{Done: done}, nil
+}
+
+// folderPrefix — куда класть новые папки: у части серверов (Dovecot/cPanel,
+// в т.ч. hoster.kz) все папки живут внутри «INBOX.».
+func folderPrefix(fs []*repositories.MailFolder) string {
+	delim := ""
+	inside, outside := 0, 0
+	for _, f := range fs {
+		if strings.EqualFold(f.Path, "INBOX") {
+			delim = f.Delimiter
+			continue
+		}
+		if f.Delimiter != "" && strings.HasPrefix(strings.ToUpper(f.Path), "INBOX"+f.Delimiter) {
+			inside++
+			if delim == "" {
+				delim = f.Delimiter
+			}
+		} else {
+			outside++
+		}
+	}
+	if inside > 0 && outside == 0 && delim != "" {
+		return "INBOX" + delim
+	}
+	return ""
+}
+
+func cleanFolderName(name string, fs []*repositories.MailFolder) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", mailErr("Введите название папки")
+	}
+	if len([]rune(name)) > 60 {
+		return "", mailErr("Название папки — не длиннее 60 символов")
+	}
+	for _, f := range fs {
+		if f.Delimiter != "" && strings.Contains(name, f.Delimiter) {
+			return "", mailErr("В названии папки нельзя использовать «%s»", f.Delimiter)
+		}
+	}
+	if strings.ContainsAny(name, "*%\"") {
+		return "", mailErr("В названии папки есть недопустимые символы")
+	}
+	return name, nil
+}
+
+func folderNameTaken(fs []*repositories.MailFolder, name string, except int) bool {
+	for _, f := range fs {
+		if f.ID != except && (strings.EqualFold(f.Name, name) || strings.EqualFold(roleTitles[f.Role], name)) {
+			return true
+		}
+	}
+	return false
+}
+
+var roleTitles = map[string]string{
+	mailclient.RoleInbox: "Входящие", mailclient.RoleSent: "Отправленные", mailclient.RoleDrafts: "Черновики",
+	mailclient.RoleTrash: "Корзина", mailclient.RoleJunk: "Спам", mailclient.RoleArchive: "Архив",
+}
+
+// CreateFolder — своя папка (работа, семья, бухгалтерия…).
+func (s *MailService) CreateFolder(ctx context.Context, userID, accountID int, name string) (*repositories.MailFolder, error) {
+	a, err := s.account(ctx, userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	fs, err := s.repo.ListFolders(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	if name, err = cleanFolderName(name, fs); err != nil {
+		return nil, err
+	}
+	if folderNameTaken(fs, name, 0) {
+		return nil, mailErr("Папка «%s» уже есть", name)
+	}
+	path := folderPrefix(fs) + name
+	if err := s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		if err := sess.CreateFolder(path); err != nil {
+			return mailErr("Почтовый сервер не создал папку: %v", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.syncFolders(ctx, a, true, nil); err != nil {
+		return nil, err
+	}
+	fs, err = s.repo.ListFolders(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range fs {
+		if f.Path == path {
+			return f, nil
+		}
+	}
+	return nil, mailErr("Папка создана, но сервер её пока не показывает — обновите почту")
+}
+
+func (s *MailService) userFolder(ctx context.Context, userID, accountID, folderID int) (*repositories.MailAccount, *repositories.MailFolder, []*repositories.MailFolder, error) {
+	a, err := s.account(ctx, userID, accountID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	f, err := s.repo.Folder(ctx, a.ID, folderID)
+	if errors.Is(err, repositories.ErrMailNotFound) {
+		return nil, nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if f.Role != "" {
+		return nil, nil, nil, mailErr("Системную папку «%s» менять нельзя", roleTitles[f.Role])
+	}
+	fs, err := s.repo.ListFolders(ctx, a.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return a, f, fs, nil
+}
+
+// RenameFolder — переименовать свою папку.
+func (s *MailService) RenameFolder(ctx context.Context, userID, accountID, folderID int, name string) error {
+	a, f, fs, err := s.userFolder(ctx, userID, accountID, folderID)
+	if err != nil {
+		return err
+	}
+	if name, err = cleanFolderName(name, fs); err != nil {
+		return err
+	}
+	if folderNameTaken(fs, name, f.ID) {
+		return mailErr("Папка «%s» уже есть", name)
+	}
+	parent := ""
+	if f.Delimiter != "" {
+		if i := strings.LastIndex(f.Path, f.Delimiter); i >= 0 {
+			parent = f.Path[:i+len(f.Delimiter)]
+		}
+	}
+	newPath := parent + name
+	if newPath == f.Path {
+		return nil
+	}
+	if err := s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		if err := sess.RenameFolder(f.Path, newPath); err != nil {
+			return mailErr("Почтовый сервер не переименовал папку: %v", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.syncFolders(ctx, a, true, nil)
+}
+
+// DeleteFolder — удалить свою папку. Письма из неё сначала уходят в корзину
+// (если папка не пустая и корзина есть), чтобы ничего не потерять.
+func (s *MailService) DeleteFolder(ctx context.Context, userID, accountID, folderID int) error {
+	a, f, _, err := s.userFolder(ctx, userID, accountID, folderID)
+	if err != nil {
+		return err
+	}
+	trash, terr := s.repo.FolderByRole(ctx, a.ID, mailclient.RoleTrash)
+	if terr != nil && !errors.Is(terr, repositories.ErrMailNotFound) {
+		return terr
+	}
+	if err := s.withSession(ctx, a, func(sess *mailclient.Session) error {
+		st, err := sess.OpenFolder(f.Path)
+		if err != nil {
+			return err
+		}
+		if st.Total > 0 && trash != nil {
+			if err := sess.MoveAll(f.Path, trash.Path); err != nil {
+				return mailErr("Не удалось перенести письма из папки в корзину: %v", err)
+			}
+		}
+		if err := sess.DeleteFolder(f.Path); err != nil {
+			return mailErr("Почтовый сервер не удалил папку: %v", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.syncFolders(ctx, a, true, nil)
 }

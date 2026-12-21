@@ -82,8 +82,12 @@ func (r *CalendarRepository) List(ctx context.Context, f models.CalendarEventFil
 	if f.VisibleTo != nil {
 		args = append(args, *f.VisibleTo)
 		n := len(args)
-		where = append(where, fmt.Sprintf(
-			"(e.owner_id = $%d OR e.created_by = $%d OR e.lead_id IN (SELECT id FROM leads WHERE owner_id = $%d))", n, n, n))
+		cond := fmt.Sprintf("e.owner_id = $%d OR e.created_by = $%d OR e.lead_id IN (SELECT id FROM leads WHERE owner_id = $%d)", n, n, n)
+		if f.VisibleBranchID != nil {
+			args = append(args, *f.VisibleBranchID)
+			cond += fmt.Sprintf(" OR e.branch_id = $%d", len(args))
+		}
+		where = append(where, "("+cond+")")
 	}
 	rows, err := r.db.QueryContext(ctx, calendarSelect+" WHERE "+strings.Join(where, " AND ")+" ORDER BY e.starts_at, e.id LIMIT 2000", args...)
 	if err != nil {
