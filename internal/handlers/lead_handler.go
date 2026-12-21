@@ -127,7 +127,16 @@ func (h *LeadHandler) GetByID(c *gin.Context) {
 	}
 
 	userID, roleID := getUserAndRole(c)
-	lead, err := h.Service.GetByID(id, userID, roleID)
+	// Карточка открывает и архивные лиды — как у сделок: из «Лиды → Архив»
+	// ссылка вела на «Лид не найден» (замечание 21.12.2026).
+	var lead *models.Leads
+	if a, ok := h.Service.(interface {
+		GetByIDWithArchiveScope(id int, userID, roleID int, scope repositories.ArchiveScope) (*models.Leads, error)
+	}); ok {
+		lead, err = a.GetByIDWithArchiveScope(id, userID, roleID, repositories.ArchiveScopeAll)
+	} else {
+		lead, err = h.Service.GetByID(id, userID, roleID)
+	}
 	if err != nil || lead == nil {
 		if errors.Is(err, services.ErrForbidden) {
 			forbidden(c, "Forbidden")
