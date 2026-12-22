@@ -1637,6 +1637,42 @@ func (h *SiteIntegrationHandler) ClientTickets(c *gin.Context) {
 }
 
 // GET /site-tickets/requests?q=&page=&size= — заявки с сайта (замечания 13.12.2026).
+type siteHideRequest struct {
+	IDs []int64 `json:"ids"`
+}
+
+// POST /site-tickets/requests/hide и /site-tickets/hide {ids} — убрать из
+// раздела заявки или вопросы, удалённые на сайте (22.12.2026). Сам лид и
+// переписка остаются в CRM.
+func (h *SiteIntegrationHandler) StaffHideRequests(c *gin.Context) { h.staffHide(c, false) }
+func (h *SiteIntegrationHandler) StaffHideTickets(c *gin.Context)  { h.staffHide(c, true) }
+
+func (h *SiteIntegrationHandler) staffHide(c *gin.Context, tickets bool) {
+	var req siteHideRequest
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		badRequest(c, "Отметьте хотя бы одну запись")
+		return
+	}
+	if len(req.IDs) > 500 {
+		badRequest(c, "За раз можно убрать не больше 500 записей")
+		return
+	}
+	userID, _ := getUserAndRole(c)
+	var n int64
+	var err error
+	if tickets {
+		n, err = h.repo.HideTickets(c.Request.Context(), req.IDs, userID)
+	} else {
+		n, err = h.repo.HideLeadRequests(c.Request.Context(), req.IDs, userID)
+	}
+	if err != nil {
+		log.Printf("[site] hide (tickets=%v): %v", tickets, err)
+		internalError(c, "Не удалось убрать записи")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"hidden": n})
+}
+
 func (h *SiteIntegrationHandler) StaffLeadRequests(c *gin.Context) {
 	f, ok := h.staffFilter(c)
 	if !ok {

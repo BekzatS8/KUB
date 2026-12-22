@@ -980,8 +980,11 @@ func (r *SiteIntegrationRepository) AddClientMessage(ctx context.Context, ticket
 	if status == SiteTicketAnswered || status == SiteTicketClosed {
 		newStatus = SiteTicketNew
 	}
+	// Клиент написал снова — убранное обращение возвращается в раздел.
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE site_tickets SET status = $2, updated_at = NOW(), last_message_at = NOW() WHERE id = $1`,
+		UPDATE site_tickets SET status = $2, updated_at = NOW(), last_message_at = NOW(),
+		       hidden_at = NULL, hidden_by = NULL
+		WHERE id = $1`,
 		ticketID, newStatus); err != nil {
 		return nil, err
 	}
@@ -1082,7 +1085,8 @@ type SiteTicketFilter struct {
 }
 
 func (f SiteTicketFilter) where(args []any) (string, []any) {
-	conds := []string{"c.deleted_at IS NULL"}
+	// Убранные из раздела обращения не показываем (22.12.2026).
+	conds := []string{"c.deleted_at IS NULL", "t.hidden_at IS NULL"}
 	switch f.Status {
 	case "":
 	case "open":
@@ -1301,10 +1305,33 @@ type SiteLeadRequestRow struct {
 	PossibleDuple bool      `json:"possible_duplicate"`
 }
 
+// HideLeadRequests — убрать заявки с сайта из раздела «Обращения с сайта».
+func (r *SiteIntegrationRepository) HideLeadRequests(ctx context.Context, ids []int64, userID int) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE site_lead_requests SET hidden_at = NOW(), hidden_by = $2
+		WHERE id = ANY($1) AND hidden_at IS NULL`, pq.Array(ids), userID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// HideTickets — убрать вопросы из кабинета из раздела «Обращения с сайта».
+func (r *SiteIntegrationRepository) HideTickets(ctx context.Context, ids []int64, userID int) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE site_tickets SET hidden_at = NOW(), hidden_by = $2
+		WHERE id = ANY($1) AND hidden_at IS NULL`, pq.Array(ids), userID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ListLeadRequestsForStaff — заявки с сайта, свежие первыми. Рядовым
 // сотрудникам — заявки своего филиала или свои лиды.
 func (r *SiteIntegrationRepository) ListLeadRequestsForStaff(ctx context.Context, f SiteTicketFilter, query string, limit, offset int) ([]SiteLeadRequestRow, int, error) {
-	conds := []string{"r.lead_id IS NOT NULL"}
+	// Убранные из раздела заявки и заявки, чей лид удалён в корзину, не показываем (22.12.2026).
+	conds := []string{"r.lead_id IS NOT NULL", "r.hidden_at IS NULL", "l.deleted_at IS NULL"}
 	args := []any{}
 	if f.Limited {
 		args = append(args, f.OwnerID)

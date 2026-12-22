@@ -150,6 +150,9 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 			st.GET("", sectionOnly, h.Site.StaffList)
 			st.GET("/count", sectionOnly, h.Site.StaffCount)
 			st.GET("/requests", sectionOnly, h.Site.StaffLeadRequests)
+			// Убрать из раздела удалённые на сайте заявки и вопросы (22.12.2026).
+			st.POST("/requests/hide", sectionOnly, h.Site.StaffHideRequests)
+			st.POST("/hide", sectionOnly, h.Site.StaffHideTickets)
 			st.GET("/:id", h.Site.StaffGet)
 			st.POST("/:id/reply", h.Site.StaffReply)
 			st.PATCH("/:id", h.Site.StaffSetStatus)
