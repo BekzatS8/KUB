@@ -336,9 +336,7 @@ func (s *ChatService) filterChatsByBranchAccess(userID int, chats []*models.Chat
 	if canUseAllChatBranches(user) {
 		return chats, nil
 	}
-	if user.BranchID == nil {
-		return nil, ErrChatForbidden
-	}
+	// Сотрудник без филиала видит чаты, где он участник (раньше — ошибка и пустой список).
 	filtered := make([]*models.Chat, 0, len(chats))
 	for _, chat := range chats {
 		if chat == nil || !chatMatchesUserBranch(chat, user) {
@@ -402,8 +400,19 @@ func sameChatUserBranch(a, b *models.User) bool {
 	return a != nil && b != nil && a.BranchID != nil && b.BranchID != nil && *a.BranchID == *b.BranchID
 }
 
+// chatMatchesUserBranch — чат доступен сотруднику своего филиала или участнику.
+// Участник видит чат всегда: админ добавляет в группу сотрудников других
+// филиалов, а чат помечен филиалом создателя (или без филиала, если создал
+// админ) — участники получали сообщения, но чата в списке не было
+// (замечание 22.12.2026).
 func chatMatchesUserBranch(chat *models.Chat, user *models.User) bool {
-	return chat != nil && user != nil && chat.BranchID != nil && user.BranchID != nil && *chat.BranchID == *user.BranchID
+	if chat == nil || user == nil {
+		return false
+	}
+	if contains(chat.Members, user.ID) {
+		return true
+	}
+	return chat.BranchID != nil && user.BranchID != nil && *chat.BranchID == *user.BranchID
 }
 
 func contains(slice []int, v int) bool {
