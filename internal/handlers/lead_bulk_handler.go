@@ -80,9 +80,11 @@ func (h *LeadBulkHandler) Bulk(c *gin.Context) {
 		badRequest(c, "За раз можно обработать не больше 500 лидов")
 		return
 	}
-	// Вернуть отказников на этап и взять себе — админ и руководство; остальное — только админ.
+	// Список лидов — админ и руководство (22.12.2026): перенос, передача, взять
+	// себе. Удалить, восстановить и стереть — только админ.
 	allowed := roleID == authz.RoleSystemAdmin
-	if req.Action == "move_stage" || req.Action == "take" {
+	switch req.Action {
+	case "move_stage", "take", "move_funnel", "assign":
 		allowed = allowed || roleID == authz.RoleManagement
 	}
 	if !allowed {

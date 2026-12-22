@@ -205,7 +205,7 @@ func (r *FunnelRepository) GetLeadFunnelAccess(leadID int) (*LeadFunnelAccess, e
 	access := &LeadFunnelAccess{}
 	var branchID sql.NullInt64
 	err := r.db.QueryRow(`
-		SELECT id, owner_id, branch_id
+		SELECT id, COALESCE(owner_id, 0), branch_id -- ничейный лид: owner_id NULL (22.12.2026)
 		FROM leads
 		WHERE id = $1 AND is_archived = FALSE
 	`, leadID).Scan(&access.ID, &access.OwnerID, &branchID)
