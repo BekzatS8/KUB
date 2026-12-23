@@ -96,8 +96,11 @@ func (h *LeadBulkHandler) Bulk(c *gin.Context) {
 			return
 		}
 		do = func(id int) error {
-			if err := h.funnels.MoveLeadToFunnel(id, req.FunnelID, userID); err != nil {
-				return err
+			// Лид уже в этой воронке — только этап, без захода на первый.
+			if req.StageID <= 0 || !h.leads.InFunnel(id, req.FunnelID) {
+				if err := h.funnels.MoveLeadToFunnel(id, req.FunnelID, userID); err != nil {
+					return err
+				}
 			}
 			if req.StageID > 0 {
 				return h.leads.MoveToStage(id, req.StageID, userID, roleID)

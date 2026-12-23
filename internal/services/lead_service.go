@@ -396,6 +396,12 @@ func (s *LeadService) EnsureOpenLead(id int) error {
 	return nil
 }
 
+// InFunnel — лид уже стоит в этой воронке.
+func (s *LeadService) InFunnel(id, funnelID int) bool {
+	lead, err := s.Repo.GetByID(id)
+	return err == nil && lead != nil && lead.FunnelID != nil && *lead.FunnelID == funnelID
+}
+
 // ListIDs — номера всех лидов по фильтру списка (выбор «все результаты»),
 // только админ.
 func (s *LeadService) ListIDs(roleID int, filter repositories.LeadListFilter, scope repositories.ArchiveScope) ([]int, error) {

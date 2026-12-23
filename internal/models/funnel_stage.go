@@ -63,6 +63,7 @@ type FunnelBoardDeal struct {
 	OwnerID    int       `json:"owner_id"`
 	OwnerName  string    `json:"owner_name"`
 	BranchID   *int      `json:"branch_id,omitempty"`
+	BranchName string    `json:"branch_name,omitempty"`
 	Amount     float64   `json:"amount"`
 	Currency   string    `json:"currency"`
 	Status     string    `json:"status"`

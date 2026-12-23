@@ -69,7 +69,9 @@ func (b *q) where(f AnalyticsFilter, c entityCols, base ...string) string {
 }
 
 func sourceExpr(col string) string {
-	return "COALESCE(NULLIF(LOWER(BTRIM(" + col + ")), ''), 'unknown')"
+	// Заявки сайта пишутся как website, site и web — для отчёта это один источник.
+	src := "LOWER(BTRIM(" + col + "))"
+	return "CASE WHEN " + src + " IN ('site', 'web') THEN 'website' ELSE COALESCE(NULLIF(" + src + ", ''), 'unknown') END"
 }
 
 var (

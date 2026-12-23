@@ -410,7 +410,8 @@ func (r *FunnelStageRepository) ListBoardDeals(funnelID int, branchID, departmen
 			d.client_id, COALESCE(c.client_type, ''),
 			COALESCE(NULLIF(c.display_name, ''), c.name, '') AS client_name,
 			COALESCE(d.owner_id, 0), COALESCE(TRIM(CONCAT(u.first_name, ' ', u.last_name)), '') AS owner_name,
-			d.branch_id, d.amount, d.currency, COALESCE(d.status, 'new'), d.created_at
+			d.branch_id, d.amount, d.currency, COALESCE(d.status, 'new'), d.created_at,
+			COALESCE((SELECT bn.name FROM branches bn WHERE bn.id = d.branch_id), '')
 		FROM deals d
 		LEFT JOIN clients c ON c.id = d.client_id
 		LEFT JOIN users u ON u.id = d.owner_id
@@ -430,7 +431,7 @@ func (r *FunnelStageRepository) ListBoardDeals(funnelID int, branchID, departmen
 			&d.ID, &d.LeadID, &funnelID, &stageID,
 			&d.ClientID, &d.ClientType, &d.ClientName,
 			&d.OwnerID, &d.OwnerName,
-			&branchID, &d.Amount, &d.Currency, &d.Status, &d.CreatedAt,
+			&branchID, &d.Amount, &d.Currency, &d.Status, &d.CreatedAt, &d.BranchName,
 		); err != nil {
 			return nil, err
 		}
@@ -508,7 +509,8 @@ func (r *FunnelStageRepository) ListBoardLeads(funnelID int, branchID, departmen
 			COALESCE(l.owner_id, 0),
 			COALESCE(TRIM(CONCAT(u.first_name, ' ', u.last_name)), '') AS owner_name,
 			l.branch_id, COALESCE(l.status, 'new'),
-			COALESCE(l.phone, ''), COALESCE(l.source, ''), l.created_at
+			COALESCE(l.phone, ''), COALESCE(l.source, ''), l.created_at,
+			COALESCE((SELECT bn.name FROM branches bn WHERE bn.id = l.branch_id), '')
 		FROM leads l
 		LEFT JOIN users u ON u.id = l.owner_id
 		WHERE `+joinWhere(where)+`
@@ -528,7 +530,7 @@ func (r *FunnelStageRepository) ListBoardLeads(funnelID int, branchID, departmen
 			&d.ClientName,
 			&d.OwnerID, &d.OwnerName,
 			&branchID, &d.Status,
-			&d.Phone, &d.Source, &d.CreatedAt,
+			&d.Phone, &d.Source, &d.CreatedAt, &d.BranchName,
 		); err != nil {
 			return nil, err
 		}
