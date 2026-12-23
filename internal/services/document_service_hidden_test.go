@@ -125,15 +125,29 @@ func TestGetDocument_HRCannotSeeHiddenDoc(t *testing.T) {
 	}
 }
 
-// TestGetDocument_NonHiddenDocVisibleToManagement is a regression test: management
-// must still see non-hidden documents as before.
-func TestGetDocument_NonHiddenDocVisibleToManagement(t *testing.T) {
-	svc := &DocumentService{
-		DocRepo: &docRepoStub{doc: &models.Document{ID: 1, DealID: 0, IsHidden: false}},
-	}
-	doc, err := svc.GetDocument(1, 1, authz.RoleManagement)
-	if err != nil || doc == nil {
-		t.Fatalf("management must see non-hidden documents (regression): err=%v", err)
+// Руководство открывает документы только своего филиала и свои собственные (ТЗ
+// «Доработки Ziperion» п.7).
+func TestGetDocument_ManagementOwnBranchOnly(t *testing.T) {
+	own, other := 1, 2
+	for _, tc := range []struct {
+		name      string
+		branch    *int
+		createdBy *int
+		wantOK    bool
+	}{
+		{"свой филиал", &own, intPtr(99), true},
+		{"чужой филиал", &other, intPtr(99), false},
+		{"создал сам", &other, intPtr(1), true},
+	} {
+		svc := &DocumentService{
+			DocRepo:  &docRepoStub{doc: &models.Document{ID: 1, DealID: 1, CreatedBy: tc.createdBy}},
+			DealRepo: &dealRepoStub{deal: &models.Deals{ID: 1, BranchID: tc.branch}},
+			UserRepo: &docScopeUserRepoStub{user: &models.User{BranchID: &own}},
+		}
+		doc, err := svc.GetDocument(1, 1, authz.RoleManagement)
+		if got := err == nil && doc != nil; got != tc.wantOK {
+			t.Errorf("%s: доступ=%v, ожидалось %v (err=%v)", tc.name, got, tc.wantOK, err)
+		}
 	}
 }
 
@@ -186,9 +200,11 @@ func TestCreateDocument_PartnerForbidden(t *testing.T) {
 // TestCreateDocument_ManagementNotHidden verifies non-partner roles create non-hidden docs.
 func TestCreateDocument_ManagementNotHidden(t *testing.T) {
 	repo := &capturingDocRepo{}
+	branch := 1
 	svc := &DocumentService{
 		DocRepo:  repo,
 		DealRepo: &dealRepoStub{deal: &models.Deals{ID: 1}},
+		UserRepo: &docScopeUserRepoStub{user: &models.User{BranchID: &branch}},
 	}
 	doc := &models.Document{DealID: 1, DocType: "invoice", Status: "draft", FilePath: "test.pdf"}
 	_, err := svc.CreateDocument(doc, 1, authz.RoleManagement)
@@ -236,6 +252,7 @@ func TestListDocumentsByDealWithFilter_InjectsHiddenVisibilityForNonAdmin(t *tes
 	svc := &DocumentService{
 		DocRepo:  repo,
 		DealRepo: &dealRepoStub{deal: &models.Deals{ID: 1, BranchID: &branch}},
+		UserRepo: &docScopeUserRepoStub{user: &models.User{BranchID: &branch}},
 	}
 
 	_, _ = svc.ListDocumentsByDealWithFilter(1, mgmtUserID, authz.RoleManagement, repositories.DocumentListFilter{}, repositories.ArchiveScopeActiveOnly)
@@ -256,6 +273,7 @@ func TestListDocumentsByDealWithFilter_AdminNoHiddenFilter(t *testing.T) {
 	svc := &DocumentService{
 		DocRepo:  repo,
 		DealRepo: &dealRepoStub{deal: &models.Deals{ID: 1, BranchID: &branch}},
+		UserRepo: &docScopeUserRepoStub{user: &models.User{BranchID: &branch}},
 	}
 
 	_, _ = svc.ListDocumentsByDealWithFilter(1, 1, authz.RoleSystemAdmin, repositories.DocumentListFilter{}, repositories.ArchiveScopeActiveOnly)

@@ -34,3 +34,22 @@ func TestCaptchaVerify(t *testing.T) {
 		t.Fatal("expired captcha accepted")
 	}
 }
+
+// ТЗ «Доработки Ziperion» п.5: неверный и просроченный код — разные сообщения.
+func TestCaptchaCheckDistinguishesExpired(t *testing.T) {
+	s := NewCaptchaService()
+	id, _ := s.New()
+	if got := s.Check(id, "0000"); got != CaptchaWrong {
+		t.Fatalf("неверный код: %v", got)
+	}
+	if got := s.Check(id, "0000"); got != CaptchaExpired {
+		t.Fatalf("использованный код: %v", got)
+	}
+	id, _ = s.New()
+	ans := s.items[id].answer
+	s.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	s.New() // выдача новой капчи не должна стирать недавно истёкшую
+	if got := s.Check(id, ans); got != CaptchaExpired {
+		t.Fatalf("просроченный код: %v", got)
+	}
+}

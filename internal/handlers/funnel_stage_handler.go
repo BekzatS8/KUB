@@ -259,7 +259,8 @@ func (h *FunnelStageHandler) Board(c *gin.Context) {
 		Query:      strings.TrimSpace(c.Query("q")),
 	}
 	switch query.OwnerScope {
-	case services.BoardOwnerScopeDefault, services.BoardOwnerScopeMine, services.BoardOwnerScopeAll:
+	case services.BoardOwnerScopeDefault, services.BoardOwnerScopeMine, services.BoardOwnerScopeAll,
+		services.BoardOwnerScopeOwn, services.BoardOwnerScopeNew:
 	default:
 		badRequest(c, "Некорректный фильтр по владельцу")
 		return

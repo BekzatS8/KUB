@@ -50,7 +50,7 @@ func TestTaskHandler_GetAll_PaginatedEnvelope(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/tasks?paginate=true&page=-2&size=500", nil)
 	c.Set("user_id", 500)
-	c.Set("role_id", authz.RoleManagement)
+	c.Set("role_id", authz.RoleSystemAdmin)
 
 	h.GetAll(c)
 
@@ -91,7 +91,7 @@ func TestTaskHandler_GetAll_ForwardsExtendedFilters(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/tasks?q=Smoke&status_group=active&assignee_id=123&creator_id=77&entity_id=13&entity_type=lead&sort_by=due_date&order=asc&archive=all", nil)
 	c.Set("user_id", 500)
-	c.Set("role_id", authz.RoleManagement)
+	c.Set("role_id", authz.RoleSystemAdmin)
 
 	h.GetAll(c)
 
@@ -180,7 +180,7 @@ func TestTaskHandler_GetAll_InvalidFilters(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodGet, url, nil)
 		c.Set("user_id", 1)
-		c.Set("role_id", authz.RoleManagement)
+		c.Set("role_id", authz.RoleSystemAdmin)
 
 		h.GetAll(c)
 		if w.Code != http.StatusBadRequest {

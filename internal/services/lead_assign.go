@@ -186,8 +186,24 @@ func (s *LeadService) checkAssignee(lead *models.Leads, assigneeID int) (*models
 	return assignee, nil
 }
 
-// canTransferLead — кто может передать лид другому сотруднику: админ и
-// руководство — любой; продавец (и другие, кто работает с лидами) — свой лид
+// checkTransferScope — руководитель передаёт только лиды своего филиала (ТЗ
+// «Доработки Ziperion» п.7).
+func (s *LeadService) checkTransferScope(lead *models.Leads, userID, roleID int) error {
+	if roleID != authz.RoleManagement {
+		return nil
+	}
+	scope, err := resolveLeadScope(userID, roleID, s.UserRepo)
+	if err != nil {
+		return err
+	}
+	if !leadMatchesScope(scope, lead) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// canTransferLead — кто может передать лид другому сотруднику: админ — любой,
+// руководство — любой в своём филиале (checkTransferScope); продавец (и другие, кто работает с лидами) — свой лид
 // (замечание 03.12.2026).
 func canTransferLead(lead *models.Leads, userID, roleID int) bool {
 	if roleID == authz.RoleManagement || roleID == authz.RoleSystemAdmin {
@@ -212,13 +228,16 @@ func (s *LeadService) AssignOwner(id, assigneeID, userID, roleID int) error {
 	if !canTransferLead(lead, userID, roleID) {
 		return ErrForbidden
 	}
+	if err := s.checkTransferScope(lead, userID, roleID); err != nil {
+		return err
+	}
 	assignee, err := s.checkAssignee(lead, assigneeID)
 	if err != nil {
 		return err
 	}
 	// Сотрудник другого филиала видит только лиды своего филиала — лид
 	// переезжает к нему вместе с ответственностью.
-	if !authz.IsElevated(assignee.RoleID) && assignee.BranchID != nil &&
+	if (!authz.IsElevated(assignee.RoleID) || assignee.RoleID == authz.RoleManagement) && assignee.BranchID != nil &&
 		(lead.BranchID == nil || *lead.BranchID != *assignee.BranchID) {
 		if err := s.Repo.UpdateOwnerAndBranch(id, assigneeID, *assignee.BranchID); err != nil {
 			return err
@@ -300,6 +319,9 @@ func (s *LeadService) Assignees(id, userID, roleID int) ([]LeadAssignee, error) 
 	if !canTransferLead(lead, userID, roleID) {
 		return nil, ErrForbidden
 	}
+	if err := s.checkTransferScope(lead, userID, roleID); err != nil {
+		return nil, err
+	}
 	users, err := s.Repo.AssignableUsers([]int{authz.RoleSales, authz.RoleVisa, authz.RolePartner, authz.RoleManagement, authz.RoleSystemAdmin})
 	if err != nil {
 		return nil, err
@@ -312,8 +334,10 @@ func (s *LeadService) Assignees(id, userID, roleID int) ([]LeadAssignee, error) 
 	for _, u := range users {
 		elevated := authz.IsElevated(u.RoleID)
 		a := LeadAssignee{ID: u.ID, Name: u.Name, RoleID: u.RoleID, BranchID: u.BranchID, BranchName: u.BranchName, IsElevated: elevated}
-		if !elevated {
+		if !elevated || u.RoleID == authz.RoleManagement {
 			a.OtherBranch = lead.BranchID != nil && u.BranchID != nil && *u.BranchID != *lead.BranchID
+		}
+		if !elevated {
 			dept := u.DepartmentCode
 			if dept == "" {
 				dept = roleDepartmentCode(u.RoleID)

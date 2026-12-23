@@ -9,8 +9,8 @@ import (
 
 // ─── resolveLeadScope ────────────────────────────────────────────────────────
 
-func TestResolveLeadScope_AdminAndManagementReturnAll(t *testing.T) {
-	for _, roleID := range []int{authz.RoleSystemAdmin, authz.RoleManagement} {
+func TestResolveLeadScope_AdminReturnsAll(t *testing.T) {
+	for _, roleID := range []int{authz.RoleSystemAdmin} {
 		scope, err := resolveLeadScope(1, roleID, nil)
 		if err != nil {
 			t.Errorf("role %d: unexpected error: %v", roleID, err)

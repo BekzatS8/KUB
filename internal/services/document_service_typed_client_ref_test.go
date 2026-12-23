@@ -142,7 +142,7 @@ func TestCreateDocumentFromClient_UsesLatestDealByTypedRefWhenDealIDOmitted(t *t
 		DocxGen:    &testDocxGen{},
 	}
 
-	doc, err := svc.CreateDocumentFromClient(10, models.ClientTypeIndividual, 0, "contract_paid_full_ru", 1, authz.RoleManagement, nil)
+	doc, err := svc.CreateDocumentFromClient(10, models.ClientTypeIndividual, 0, "contract_paid_full_ru", 1, authz.RoleSystemAdmin, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

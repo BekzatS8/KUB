@@ -138,8 +138,12 @@ func (s *FunnelService) canMoveLead(p *models.PermissionPrincipal, lead *reposit
 		return false
 	}
 	switch p.RoleCode {
-	case "admin", "management":
+	case "admin":
 		return true
+	case "management":
+		// Только лиды своего филиала и общие, без филиала (ТЗ «Доработки
+		// Ziperion» п.7).
+		return p.BranchID != nil && (lead.BranchID == nil || *lead.BranchID == *p.BranchID)
 	default:
 		return false
 	}

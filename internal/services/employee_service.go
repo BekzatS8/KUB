@@ -86,16 +86,16 @@ func (e *EmployeeValidationError) Error() string { return e.Msg }
 func invalid(msg string) error { return &EmployeeValidationError{Msg: msg} }
 
 // CanManageEmployees — раздел «Сотрудники» и зарплаты. Офис-менеджеру (код
-// роли legal) раздел открыт с 04.12.2026, шаблоны — нет.
+// роли legal) раздел открыт с 04.12.2026, шаблоны — нет. Руководству раздел
+// закрыт (ТЗ «Доработки Ziperion» п.6, 23.12.2026).
 func CanManageEmployees(roleID int) bool {
-	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleManagement || roleID == authz.RoleHR ||
-		roleID == authz.RoleLegal
+	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleHR || roleID == authz.RoleLegal
 }
 
 // CanPurgeEmployees — удалить сотрудника из корзины навсегда / очистить
-// корзину: админ, руководство, кадры (21.12.2026).
+// корзину: админ и кадры.
 func CanPurgeEmployees(roleID int) bool {
-	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleManagement || roleID == authz.RoleHR
+	return roleID == authz.RoleSystemAdmin || roleID == authz.RoleHR
 }
 
 // CanManageHRTemplates — загрузка шаблонов кадровых документов.

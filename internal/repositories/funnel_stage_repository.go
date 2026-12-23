@@ -244,6 +244,8 @@ type BoardFilter struct {
 
 	OwnerID        *int
 	IncludeUnowned bool
+	// UnownedOnly — только «Новые»: карточки без ответственного.
+	UnownedOnly bool
 	// UnownedRoleIDs — роли, «парковка» на которых означает, что карточку ещё
 	// никто не взял в работу. Входящие лиды (Instagram/WhatsApp/звонки) и лиды,
 	// заведённые админом, висят на аккаунте админа/руководства — ровно так же,
@@ -267,6 +269,9 @@ func (f BoardFilter) sourceCondition(expr string, args *[]any) string {
 // ownerCondition собирает условие по владельцу для алиаса таблицы.
 // Возвращает пустую строку, когда фильтра по владельцу нет.
 func (f BoardFilter) ownerCondition(alias string, args *[]any) string {
+	if f.UnownedOnly {
+		return fmt.Sprintf("COALESCE(%s.owner_id, 0) = 0", alias)
+	}
 	if f.OwnerID == nil {
 		return ""
 	}

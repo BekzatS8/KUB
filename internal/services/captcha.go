@@ -21,6 +21,8 @@ type CaptchaService struct {
 	items map[string]captchaItem
 	ttl   time.Duration
 	now   func() time.Time
+	// cleaned — когда последний раз выбрасывали старые капчи.
+	cleaned time.Time
 }
 
 type captchaItem struct {
@@ -32,6 +34,18 @@ const (
 	captchaLength   = 4
 	captchaMaxItems = 20000
 	captchaDigits   = "23456789" // без 0/1 — их легко спутать с О/l
+	// Просроченную капчу помним ещё сутки, чтобы сказать «срок истёк», а не
+	// «неверный код» (страница входа простояла открытой).
+	captchaKeepExpired = 24 * time.Hour
+)
+
+// CaptchaResult — итог проверки кода с картинки.
+type CaptchaResult int
+
+const (
+	CaptchaOK CaptchaResult = iota
+	CaptchaWrong
+	CaptchaExpired
 )
 
 func NewCaptchaService() *CaptchaService {
@@ -57,6 +71,14 @@ func (s *CaptchaService) New() (string, string) {
 	}
 	now := s.now()
 	s.mu.Lock()
+	if now.Sub(s.cleaned) > time.Hour {
+		s.cleaned = now
+		for k, v := range s.items {
+			if now.After(v.expires.Add(captchaKeepExpired)) {
+				delete(s.items, k)
+			}
+		}
+	}
 	if len(s.items) >= captchaMaxItems {
 		for k, v := range s.items {
 			if now.After(v.expires) {
@@ -78,19 +100,29 @@ func (s *CaptchaService) New() (string, string) {
 
 // Verify проверяет ответ; капча одноразовая — после проверки удаляется.
 func (s *CaptchaService) Verify(id, answer string) bool {
+	return s.Check(id, answer) == CaptchaOK
+}
+
+// Check — как Verify, но различает неверный и просроченный код. Неизвестная
+// капча (сервер перезапустили, код уже использован) — тоже «срок истёк»: ввод
+// мог быть верным, нужна новая картинка.
+func (s *CaptchaService) Check(id, answer string) CaptchaResult {
 	id = strings.TrimSpace(id)
 	answer = strings.TrimSpace(answer)
 	if id == "" || answer == "" {
-		return false
+		return CaptchaWrong
 	}
 	s.mu.Lock()
 	item, ok := s.items[id]
 	delete(s.items, id)
 	s.mu.Unlock()
-	if !ok || s.now().After(item.expires) {
-		return false
+	switch {
+	case !ok || s.now().After(item.expires):
+		return CaptchaExpired
+	case item.answer != answer:
+		return CaptchaWrong
 	}
-	return item.answer == answer
+	return CaptchaOK
 }
 
 // captchaSVG рисует цифры с поворотом, смещением и шумом.

@@ -11,14 +11,36 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"turcompany/internal/authz"
 	"turcompany/internal/repositories"
 )
 
 // AnalyticsHandler — раздел «Аналитика» (04.12.2026). Доступ — по праву
-// reports.view (администратор, руководство, ОКК): видят всю компанию,
-// фильтр по филиалу — по выбору.
+// reports.view: администратор и ОКК видят всю компанию (фильтр по филиалу — по
+// выбору), руководство — только свой филиал и его сотрудников (ТЗ «Доработки
+// Ziperion» п.7).
 type AnalyticsHandler struct {
 	repo *repositories.AnalyticsRepository
+}
+
+// ownBranchOnly — филиал, которым ограничен сотрудник: 0 — без ограничения.
+// ok=false — ответ уже отправлен.
+func (h *AnalyticsHandler) ownBranchOnly(c *gin.Context) (int, bool) {
+	userID, roleID := getUserAndRole(c)
+	if roleID != authz.RoleManagement {
+		return 0, true
+	}
+	branch, err := h.repo.UserBranchID(c.Request.Context(), userID)
+	if err != nil {
+		log.Printf("[analytics][err] user branch: %v", err)
+		internalError(c, "Не удалось построить аналитику")
+		return 0, false
+	}
+	if branch == 0 {
+		forbidden(c, "Вашей учётной записи не назначен филиал — обратитесь к администратору")
+		return 0, false
+	}
+	return branch, true
 }
 
 func NewAnalyticsHandler(repo *repositories.AnalyticsRepository) *AnalyticsHandler {
@@ -109,6 +131,14 @@ func (h *AnalyticsHandler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
+	branch, ok := h.ownBranchOnly(c)
+	if !ok {
+		return
+	}
+	if branch != 0 {
+		f.BranchID = &branch
+		f.OnlyBranchStaff = true
+	}
 	days := int(f.To.Sub(f.From).Hours() / 24)
 	group := c.Query("group")
 	if group != "day" && group != "week" && group != "month" {
@@ -176,7 +206,11 @@ func (h *AnalyticsHandler) Get(c *gin.Context) {
 
 // GET /reports/analytics/options — филиалы, сотрудники, воронки, источники.
 func (h *AnalyticsHandler) Options(c *gin.Context) {
-	o, err := h.repo.Options(c.Request.Context())
+	branch, ok := h.ownBranchOnly(c)
+	if !ok {
+		return
+	}
+	o, err := h.repo.Options(c.Request.Context(), branch)
 	if err != nil {
 		log.Printf("[analytics][err] options: %v", err)
 		internalError(c, "Не удалось загрузить фильтры")

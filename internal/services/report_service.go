@@ -33,7 +33,7 @@ func (s *ReportService) resolveFilters(userID, roleID int, requestedBranchID *in
 			return nil, nil, ErrForbidden
 		}
 		return &userID, u.BranchID, nil
-	case authz.RoleVisa, authz.RoleControl:
+	case authz.RoleVisa, authz.RoleControl, authz.RoleManagement:
 		if s.UserRepo == nil {
 			return nil, nil, ErrForbidden
 		}
@@ -42,7 +42,7 @@ func (s *ReportService) resolveFilters(userID, roleID int, requestedBranchID *in
 			return nil, nil, ErrForbidden
 		}
 		return nil, u.BranchID, nil
-	case authz.RoleManagement, authz.RoleSystemAdmin:
+	case authz.RoleSystemAdmin:
 		return nil, requestedBranchID, nil
 	default:
 		return nil, nil, ErrForbidden

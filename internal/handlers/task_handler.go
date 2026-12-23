@@ -201,8 +201,17 @@ func (h *TaskHandler) GetAll(c *gin.Context) {
 			return
 		}
 		filter.BranchID = &branchID
-	case authz.RoleManagement, authz.RoleSystemAdmin:
-		// full or supervisory visibility — keep requested filter
+	case authz.RoleManagement:
+		// Задачи своего филиала и свои личные (ТЗ «Доработки Ziperion» п.7).
+		branchID, ok := h.taskUserBranchID(userID)
+		if !ok {
+			log.Printf("[task][list][deny] uid=%d role=%d has no branch", userID, roleID)
+			forbidden(c, "Вашей учётной записи не назначен филиал — обратитесь к администратору")
+			return
+		}
+		filter.BranchOrParticipant = &models.TaskBranchOrParticipant{BranchID: branchID, UserID: int64(userID)}
+	case authz.RoleSystemAdmin:
+		// full visibility — keep requested filter
 	}
 
 	if isPaginatedMode(c) {
@@ -500,6 +509,21 @@ func (h *TaskHandler) Restore(c *gin.Context) {
 	if err != nil {
 		badRequest(c, "Invalid id")
 		return
+	}
+	if roleID == authz.RoleManagement {
+		current, err := h.service.GetByIDWithArchiveScope(c.Request.Context(), id, repositories.ArchiveScopeDeleted)
+		if err != nil {
+			internalError(c, "Failed to restore task")
+			return
+		}
+		if current == nil {
+			notFound(c, ValidationFailed, "Task not found")
+			return
+		}
+		if !h.hasTaskBranchAccess(roleID, int64(userID), current) {
+			forbidden(c, "Forbidden")
+			return
+		}
 	}
 	updated, err := h.service.RestoreTask(c.Request.Context(), id, int64(userID), roleID)
 	if err != nil {
@@ -1016,9 +1040,9 @@ func (h *TaskHandler) hasTaskBranchAccess(roleID int, uid int64, t *models.Task)
 		return true
 	}
 	switch roleID {
-	case authz.RoleManagement, authz.RoleSystemAdmin:
+	case authz.RoleSystemAdmin:
 		return true
-	case authz.RoleSales, authz.RoleVisa, authz.RoleControl:
+	case authz.RoleSales, authz.RoleVisa, authz.RoleControl, authz.RoleManagement:
 		if h.users == nil || t.BranchID == nil {
 			return false
 		}
@@ -1049,9 +1073,9 @@ func (h *TaskHandler) canAssignTaskWithinBranch(roleID int, actorID, assigneeID 
 		return true
 	}
 	switch roleID {
-	case authz.RoleManagement, authz.RoleSystemAdmin:
+	case authz.RoleSystemAdmin:
 		return true
-	case authz.RoleVisa, authz.RolePartner, authz.RoleHR, authz.RoleLegal:
+	case authz.RoleVisa, authz.RolePartner, authz.RoleHR, authz.RoleLegal, authz.RoleManagement:
 		if h.users == nil {
 			return false
 		}
@@ -1070,7 +1094,7 @@ func (h *TaskHandler) canAssignTaskWithinBranch(roleID int, actorID, assigneeID 
 }
 
 // GET /tasks/assignees — кого текущий сотрудник может назначить исполнителем:
-// админ и руководство — сотрудников всех филиалов, МОП — только себя, прочие —
+// админ — сотрудников всех филиалов, МОП — только себя, прочие —
 // свой филиал (те же правила, что проверяются при создании задачи). Фронт
 // группирует список по филиалам (ТЗ «доработки CRM КУБ», п.11).
 func (h *TaskHandler) Assignees(c *gin.Context) {

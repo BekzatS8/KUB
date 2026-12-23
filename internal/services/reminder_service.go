@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"turcompany/internal/authz"
 	"turcompany/internal/repositories"
 )
 
@@ -85,7 +86,13 @@ func (s *ReminderService) Reschedule(ctx context.Context, userID, roleID int, ki
 	if ev == nil {
 		return ErrNotFound
 	}
-	if !canEditCalendarEvent(ev, userID, roleID) {
+	var branch *int
+	if roleID == authz.RoleManagement {
+		if branch, err = s.cal.UserBranch(ctx, userID); err != nil {
+			return err
+		}
+	}
+	if !canEditCalendarEvent(ev, userID, roleID, branch) {
 		return ErrForbidden
 	}
 	if err := s.repo.MoveMeeting(ctx, itemID, at); err != nil {

@@ -23,7 +23,7 @@ func TestAllowedDocumentScopes(t *testing.T) {
 		{"визовый — свой отдел + документы по сделкам", authz.RoleVisa, []string{"visa", "deal"}},
 		{"партнёрский — только свой отдел", authz.RolePartner, []string{"partner"}},
 		{"админ — без ограничений", authz.RoleSystemAdmin, nil},
-		{"руководство — без ограничений", authz.RoleManagement, nil},
+		{"руководство — документы по сделкам", authz.RoleManagement, []string{"deal"}},
 	}
 
 	for _, tt := range tests {

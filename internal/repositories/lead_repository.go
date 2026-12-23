@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,16 @@ type LeadListFilter struct {
 	NoDeal bool
 	// FunnelID — лиды одной воронки (список лидов у админа, 21.12.2026).
 	FunnelID int
+	// StageID — лиды одного этапа.
+	StageID int
+	// Sources — каналы лида, как на доске (ТЗ «Доработки Ziperion» п.1): список
+	// показывает ту же выборку, что канбан.
+	Sources []string
+	// OwnerScope — область «Мои лиды / Новые»: mine — свои и ничьи, own — только
+	// свои, new — ничьи; ViewerID — кто смотрит. OwnerID — лиды сотрудника.
+	OwnerScope string
+	ViewerID   int
+	OwnerID    int
 }
 
 // privateDepartmentWhere собирает условие «лид не принадлежит чужому закрытому
@@ -194,7 +205,9 @@ func leadArchiveWhere(scope ArchiveScope) string {
 	case ArchiveScopeAll:
 		return "deleted_at IS NULL"
 	case ArchiveScopeDeleted:
-		return "deleted_at IS NOT NULL"
+		// Влитый в другой лид — не удалённый: его карточка живёт в основном лиде,
+		// и восстанавливать дубль из корзины нельзя.
+		return "deleted_at IS NOT NULL AND merged_into_id IS NULL"
 	default:
 		return "is_archived = FALSE AND deleted_at IS NULL"
 	}
@@ -374,6 +387,24 @@ func (r *LeadRepository) SoftDelete(id, deletedBy int) error {
 // Restore возвращает лид из корзины.
 func (r *LeadRepository) Restore(id int) error {
 	const query = `UPDATE leads SET deleted_at = NULL, deleted_by = NULL WHERE id = $1`
+	_, err := r.db.Exec(query, id)
+	return err
+}
+
+// RestoreToNew возвращает лид из корзины или отказа в общий список: этап
+// «Новые» своей воронки (или первый рабочий), статус «новый», без
+// ответственного (ТЗ «Доработки Ziperion» п.2).
+func (r *LeadRepository) RestoreToNew(id int) error {
+	const query = `
+		UPDATE leads l
+		SET deleted_at = NULL, deleted_by = NULL, status = 'new', owner_id = NULL,
+		    stage_id = COALESCE((
+		        SELECT fs.id FROM funnel_stages fs
+		        WHERE fs.funnel_id = l.funnel_id AND fs.is_active AND NOT fs.is_rejection AND fs.type = 'regular'
+		        ORDER BY (LOWER(BTRIM(fs.name)) LIKE 'нов%') DESC, fs.position, fs.id
+		        LIMIT 1), l.stage_id)
+		WHERE l.id = $1
+	`
 	_, err := r.db.Exec(query, id)
 	return err
 }
@@ -674,6 +705,12 @@ func buildLeadListWhere(filter LeadListFilter, startAt int) (string, []interface
 		}
 		args = append(args, likePattern)
 		idx++
+		// Телефон в любом виде: «8 777 123 45 67» находит «+7 (777) 123-45-67».
+		if digits := boardQueryPhoneDigits(filter.Query); digits != "" {
+			conds = append(conds, fmt.Sprintf("regexp_replace(COALESCE(l.phone, ''), '\\D', '', 'g') LIKE $%d", idx))
+			args = append(args, "%"+digits+"%")
+			idx++
+		}
 		// Поиск по номеру лида: «#42244» и «42244» — одно и то же
 		// (обратная связь заказчика 17.09.2026).
 		if leadID := leadQueryID(filter.Query); leadID > 0 {
@@ -714,6 +751,36 @@ func buildLeadListWhere(filter LeadListFilter, startAt int) (string, []interface
 		args = append(args, filter.Source)
 		idx++
 	}
+	if len(filter.Sources) > 0 {
+		where += fmt.Sprintf(" AND LOWER(COALESCE(l.source, '')) = ANY($%d)", idx)
+		args = append(args, pq.Array(filter.Sources))
+		idx++
+	}
+	if filter.StageID > 0 {
+		// Лид без этапа на доске стоит в первой колонке.
+		where += fmt.Sprintf(` AND COALESCE(l.stage_id, (SELECT fs.id FROM funnel_stages fs
+			WHERE fs.funnel_id = l.funnel_id ORDER BY fs.position, fs.id LIMIT 1)) = $%d`, idx)
+		args = append(args, filter.StageID)
+		idx++
+	}
+	if filter.OwnerID > 0 {
+		where += fmt.Sprintf(" AND l.owner_id = $%d", idx)
+		args = append(args, filter.OwnerID)
+		idx++
+	} else {
+		switch filter.OwnerScope {
+		case "new":
+			where += " AND COALESCE(l.owner_id, 0) = 0"
+		case "own", "mine":
+			cond := fmt.Sprintf("l.owner_id = $%d", idx)
+			if filter.OwnerScope == "mine" {
+				cond = "(" + cond + " OR COALESCE(l.owner_id, 0) = 0)"
+			}
+			where += " AND " + cond
+			args = append(args, filter.ViewerID)
+			idx++
+		}
+	}
 	if filter.HidePrivateDepartments {
 		var cond string
 		cond, idx = privateDepartmentWhere("l", filter.ViewerDepartmentID, &args, idx)
@@ -745,7 +812,8 @@ func leadQueryID(q string) int {
 		return 0
 	}
 	id, err := strconv.Atoi(q)
-	if err != nil || id <= 0 {
+	// Длинные числа — телефоны: id — integer, сравнение с ними роняло запрос.
+	if err != nil || id <= 0 || id > math.MaxInt32 {
 		return 0
 	}
 	return id
@@ -772,9 +840,46 @@ func leadSortExpression(filter LeadListFilter) (string, string) {
 		return "COALESCE(status, 'new')", order
 	case "title":
 		return "LOWER(COALESCE(title, ''))", order
+	// Столбцы списка лидов (ТЗ «Доработки Ziperion» п.1); пустые — в конце.
+	case "phone":
+		return "NULLIF(regexp_replace(COALESCE(l.phone, ''), '\\D', '', 'g'), '')", order + leadSortTail
+	case "source":
+		return "NULLIF(LOWER(COALESCE(l.source, '')), '')", order + leadSortTail
+	case "branch":
+		return "(SELECT LOWER(sb.name) FROM branches sb WHERE sb.id = l.branch_id)", order + leadSortTail
+	case "stage":
+		return "(SELECT LPAD(sf.sort_order::text, 6, '0') || LPAD(sf.id::text, 6, '0') || LPAD(ss.position::text, 6, '0') FROM funnel_stages ss JOIN funnels sf ON sf.id = ss.funnel_id WHERE ss.id = l.stage_id)", order + leadSortTail
+	case "owner":
+		return "(SELECT LOWER(" + userDisplayName("su") + ") FROM users su WHERE su.id = l.owner_id)", order + leadSortTail
 	default:
 		return "created_at", order
 	}
+}
+
+const leadSortTail = " NULLS LAST, l.created_at DESC, l.id DESC"
+
+// LeadIDsLimit — сколько лидов можно выбрать сразу («все результаты фильтра»).
+const LeadIDsLimit = 50000
+
+// ListIDsWithFilterAndArchiveScope — номера всех лидов, подходящих под фильтр
+// списка: выбор «все результаты» у администратора, включая другие страницы.
+func (r *LeadRepository) ListIDsWithFilterAndArchiveScope(filter LeadListFilter, scope ArchiveScope) ([]int, error) {
+	extraWhere, args := buildLeadListWhere(filter, 1)
+	rows, err := r.db.Query(fmt.Sprintf(`SELECT l.id FROM leads l WHERE %s%s ORDER BY l.id DESC LIMIT %d`,
+		leadArchiveWhere(scope), extraWhere, LeadIDsLimit), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []int{}
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *LeadRepository) UpdateStatus(id int, status string) error {

@@ -48,6 +48,12 @@ type Task struct {
 }
 
 // TaskFilter defines the available parameters for filtering tasks.
+// TaskBranchOrParticipant — область задач руководителя.
+type TaskBranchOrParticipant struct {
+	BranchID int64
+	UserID   int64
+}
+
 type TaskFilter struct {
 	AssigneeID  *int64
 	CreatorID   *int64
@@ -56,6 +62,9 @@ type TaskFilter struct {
 	// напоминание, и её не должен видеть весь филиал: видит тот, кого назначили
 	// ответственным (обратная связь заказчика 17.09.2026).
 	ParticipantID *int64
+	// BranchOrParticipant — задачи филиала плюс личные задачи сотрудника:
+	// руководство видит только свой филиал (ТЗ «Доработки Ziperion» п.7).
+	BranchOrParticipant *TaskBranchOrParticipant
 	EntityID    *int64
 	EntityType  *string
 	Status      *TaskStatus

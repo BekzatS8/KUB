@@ -232,6 +232,9 @@ const (
 	// BoardOwnerScopeAll — все карточки в пределах филиала (ролевой scope всё
 	// равно применяется: чужой филиал не покажется никогда).
 	BoardOwnerScopeAll BoardOwnerScope = "all"
+	// «Мои лиды» и «Новые» по отдельности (ТЗ «Доработки Ziperion» п.3).
+	BoardOwnerScopeOwn BoardOwnerScope = "own"
+	BoardOwnerScopeNew BoardOwnerScope = "new"
 )
 
 // BoardQuery — параметры канбана от клиента.
@@ -271,6 +274,13 @@ func resolveBoardFilter(q BoardQuery, userID, roleID int) repositories.BoardFilt
 		} else {
 			scope = BoardOwnerScopeAll
 		}
+	}
+	switch scope {
+	case BoardOwnerScopeOwn:
+		owner := userID
+		filter.OwnerID = &owner
+	case BoardOwnerScopeNew:
+		filter.UnownedOnly = true
 	}
 	if scope == BoardOwnerScopeMine {
 		owner := userID

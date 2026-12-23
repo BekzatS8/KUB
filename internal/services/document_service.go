@@ -151,7 +151,8 @@ func (s *DocumentService) SetStore(store storage.Storage) {
 
 func (s *DocumentService) branchScopeForRole(userID, roleID int) (*int, error) {
 	switch roleID {
-	case authz.RoleSales, authz.RoleControl, authz.RolePartner:
+	case authz.RoleSales, authz.RoleControl, authz.RolePartner, authz.RoleManagement:
+		// Руководство — только свой филиал (ТЗ «Доработки Ziperion» п.7).
 		if s.UserRepo == nil {
 			return nil, ErrForbidden
 		}
@@ -160,7 +161,7 @@ func (s *DocumentService) branchScopeForRole(userID, roleID int) (*int, error) {
 			return nil, ErrForbidden
 		}
 		return u.BranchID, nil
-	case authz.RoleManagement, authz.RoleSystemAdmin, authz.RoleHR, authz.RoleLegal:
+	case authz.RoleSystemAdmin, authz.RoleHR, authz.RoleLegal:
 		return nil, nil
 	case authz.RoleVisa:
 		// Сопровождение видит документы по сделкам всех филиалов, в том числе
@@ -240,6 +241,16 @@ func (s *DocumentService) loadDocumentDealForAccess(doc *models.Document, userID
 		return nil, err
 	}
 	return deal, nil
+}
+
+// checkManagementDocument — руководитель меняет документы только своего
+// филиала; на остальные роли правило не влияет.
+func (s *DocumentService) checkManagementDocument(doc *models.Document, userID, roleID int) error {
+	if roleID != authz.RoleManagement || (doc.CreatedBy != nil && *doc.CreatedBy == userID) {
+		return nil
+	}
+	_, err := s.loadDocumentDealForAccess(doc, userID, roleID)
+	return err
 }
 
 func (s *DocumentService) ResolveListBranchScope(userID, roleID int, requested *int64) (*int64, error) {
@@ -861,7 +872,11 @@ func (s *DocumentService) GetDocument(id int64, userID, roleID int) (*models.Doc
 	if !isHiddenDocVisible(doc, userID, roleID) {
 		return nil, errors.New("forbidden")
 	}
-	if roleID != authz.RoleSales && roleID != authz.RoleVisa && roleID != authz.RoleControl {
+	// Свой документ руководитель открывает и без сделки.
+	if roleID == authz.RoleManagement && doc.CreatedBy != nil && *doc.CreatedBy == userID {
+		return doc, nil
+	}
+	if roleID != authz.RoleSales && roleID != authz.RoleVisa && roleID != authz.RoleControl && roleID != authz.RoleManagement {
 		return doc, nil
 	}
 	if s.DealRepo == nil {
@@ -888,7 +903,11 @@ func (s *DocumentService) GetDocumentWithArchiveScope(id int64, userID, roleID i
 	if !isHiddenDocVisible(doc, userID, roleID) {
 		return nil, errors.New("forbidden")
 	}
-	if roleID != authz.RoleSales && roleID != authz.RoleVisa && roleID != authz.RoleControl {
+	// Свой документ руководитель открывает и без сделки.
+	if roleID == authz.RoleManagement && doc.CreatedBy != nil && *doc.CreatedBy == userID {
+		return doc, nil
+	}
+	if roleID != authz.RoleSales && roleID != authz.RoleVisa && roleID != authz.RoleControl && roleID != authz.RoleManagement {
 		return doc, nil
 	}
 	if s.DealRepo == nil {
@@ -1351,6 +1370,9 @@ func (s *DocumentService) Sign(id int64, userID, roleID int) error {
 	if err != nil || doc == nil {
 		return errors.New("not found")
 	}
+	if err := s.checkManagementDocument(doc, userID, roleID); err != nil {
+		return err
+	}
 	if !(doc.Status == "approved" || doc.Status == "returned") {
 		return errors.New("invalid status")
 	}
@@ -1364,6 +1386,9 @@ func (s *DocumentService) MarkDocumentSigned(id int64, signedBy string, signedAt
 	doc, err := s.DocRepo.GetByID(id)
 	if err != nil || doc == nil {
 		return errors.New("not found")
+	}
+	if err := s.checkManagementDocument(doc, userID, roleID); err != nil {
+		return err
 	}
 	if !(doc.Status == "approved" || doc.Status == "returned" || doc.Status == "sent_for_signature") {
 		return errors.New("invalid status")

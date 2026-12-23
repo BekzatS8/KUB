@@ -149,14 +149,22 @@ func TestResolveLeadScope_QC_IsAllNoDepartmentID(t *testing.T) {
 	}
 }
 
-func TestResolveLeadScope_Management_IsAll(t *testing.T) {
-	repo := &deptScopeUserRepoStub{user: &models.User{}}
+func TestResolveLeadScope_Management_OwnBranch(t *testing.T) {
+	if _, err := resolveLeadScope(1, authz.RoleManagement, &deptScopeUserRepoStub{user: &models.User{}}); err == nil {
+		t.Error("руководитель без филиала не должен видеть лиды")
+	}
+	branch := 1
+	repo := &deptScopeUserRepoStub{user: &models.User{BranchID: &branch}}
 	scope, err := resolveLeadScope(1, authz.RoleManagement, repo)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if scope.Kind != ScopeKindAll {
-		t.Errorf("management scope.Kind: want All, got %v", scope.Kind)
+	if scope.Kind != ScopeKindBranch || scope.BranchID == nil || *scope.BranchID != branch || scope.HidePrivateDepartments {
+		t.Errorf("management scope: want свой филиал целиком, got %+v", scope)
+	}
+	other := 2
+	if leadMatchesScope(scope, &models.Leads{ID: 1, BranchID: &other}) {
+		t.Error("лид чужого филиала не должен быть виден")
 	}
 	if scope.DepartmentID != nil {
 		t.Errorf("management must have no DepartmentID, got %v", scope.DepartmentID)

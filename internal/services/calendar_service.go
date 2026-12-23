@@ -12,8 +12,9 @@ import (
 )
 
 // CalendarService — встречи с клиентами (ТЗ «доработки CRM КУБ», п.6).
-// Руководство, админ и ОКК видят все встречи (с фильтром по филиалу и
-// сотруднику); остальные — свои (ответственный или назначил сам) и встречи
+// Админ и ОКК видят все встречи (с фильтром по филиалу и сотруднику);
+// руководство — встречи своего филиала и правит их (ТЗ «Доработки Ziperion»
+// п.7); остальные — свои (ответственный или назначил сам) и встречи
 // по своим лидам. Менять и удалять — ответственный, автор, руководство, админ.
 type CalendarService struct {
 	repo  *repositories.CalendarRepository
@@ -30,17 +31,32 @@ type CalendarValidationError struct{ Msg string }
 func (e *CalendarValidationError) Error() string { return e.Msg }
 
 func calendarSeesAll(roleID int) bool {
-	return authz.CanViewAllBusinessData(roleID)
+	return authz.CanViewAllBusinessData(roleID) && roleID != authz.RoleManagement
 }
 
-func canEditCalendarEvent(e *models.CalendarEvent, userID, roleID int) bool {
+// canEditCalendarEvent — branch: филиал сотрудника (нужен только руководству).
+func canEditCalendarEvent(e *models.CalendarEvent, userID, roleID int, branch *int) bool {
 	if e == nil || authz.IsReadOnly(roleID) {
 		return false
 	}
-	if authz.IsFullAccess(roleID) {
+	if roleID == authz.RoleSystemAdmin {
+		return true
+	}
+	if roleID == authz.RoleManagement && branch != nil && e.BranchID != nil && *branch == *e.BranchID {
 		return true
 	}
 	return (e.OwnerID != nil && *e.OwnerID == userID) || (e.CreatedBy != nil && *e.CreatedBy == userID)
+}
+
+func (s *CalendarService) canEdit(ctx context.Context, e *models.CalendarEvent, userID, roleID int) (bool, error) {
+	var branch *int
+	if roleID == authz.RoleManagement {
+		var err error
+		if branch, err = s.repo.UserBranch(ctx, userID); err != nil {
+			return false, err
+		}
+	}
+	return canEditCalendarEvent(e, userID, roleID, branch), nil
 }
 
 func (s *CalendarService) List(ctx context.Context, f models.CalendarEventFilter, userID, roleID int) ([]*models.CalendarEvent, error) {
@@ -50,11 +66,13 @@ func (s *CalendarService) List(ctx context.Context, f models.CalendarEventFilter
 	if f.To.Before(f.From) || f.To.Sub(f.From) > 120*24*time.Hour {
 		return nil, &CalendarValidationError{Msg: "Период — не больше 120 дней"}
 	}
+	var branch *int
 	if !calendarSeesAll(roleID) {
 		uid := userID
 		f.VisibleTo = &uid
 		// Календарь встреч общий для филиала (замечание 21.12.2026).
-		branch, err := s.repo.UserBranch(ctx, userID)
+		var err error
+		branch, err = s.repo.UserBranch(ctx, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -68,7 +86,7 @@ func (s *CalendarService) List(ctx context.Context, f models.CalendarEventFilter
 		return nil, err
 	}
 	for _, e := range items {
-		e.CanEdit = canEditCalendarEvent(e, userID, roleID)
+		e.CanEdit = canEditCalendarEvent(e, userID, roleID, branch)
 	}
 	return items, nil
 }
@@ -151,7 +169,9 @@ func (s *CalendarService) Update(ctx context.Context, e *models.CalendarEvent, u
 	if current == nil {
 		return nil, ErrNotFound
 	}
-	if !canEditCalendarEvent(current, userID, roleID) {
+	if ok, err := s.canEdit(ctx, current, userID, roleID); err != nil {
+		return nil, err
+	} else if !ok {
 		return nil, ErrForbidden
 	}
 	// Ответственный не прислан — остаётся прежний (правка не перехватывает встречу).
@@ -179,7 +199,9 @@ func (s *CalendarService) Delete(ctx context.Context, id int64, userID, roleID i
 	if current == nil {
 		return ErrNotFound
 	}
-	if !canEditCalendarEvent(current, userID, roleID) {
+	if ok, err := s.canEdit(ctx, current, userID, roleID); err != nil {
+		return err
+	} else if !ok {
 		return ErrForbidden
 	}
 	return s.repo.Delete(ctx, id)

@@ -33,6 +33,9 @@ type DocumentListFilter struct {
 	// ТЗ 04.07.2026, п.2.1). Например, sales видит ['sales','deal'].
 	// Приоритетнее одиночного Scope, если задан.
 	Scopes []string
+	// SigningOnlyFor — раздел «Документы» у руководства (ТЗ «Доработки Ziperion»
+	// п.7): документы на подписание плюс созданные самим сотрудником.
+	SigningOnlyFor *int
 	// CreatorRoleID: when set, restricts results to documents whose creator has this role_id.
 	CreatorRoleID *int
 }
@@ -460,6 +463,11 @@ func buildDocumentListWhere(filter DocumentListFilter, scope ArchiveScope, start
 	} else if filter.Scope != "" {
 		conditions = append(conditions, fmt.Sprintf("COALESCE(dcm.scope, 'deal') = $%d", idx))
 		args = append(args, filter.Scope)
+		idx++
+	}
+	if filter.SigningOnlyFor != nil {
+		conditions = append(conditions, fmt.Sprintf("(dcm.status IN ('under_review', 'approved', 'returned', 'sent_for_signature') OR dcm.created_by = $%d)", idx))
+		args = append(args, *filter.SigningOnlyFor)
 		idx++
 	}
 	if filter.CreatorRoleID != nil {

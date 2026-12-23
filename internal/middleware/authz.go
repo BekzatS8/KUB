@@ -44,7 +44,8 @@ func ReadOnlyGuard() gin.HandlerFunc {
 		roleV, _ := c.Get("role_id")
 		roleID, _ := roleV.(int)
 		if authz.IsReadOnly(roleID) {
-			if isReadOnlyDriveWriteAllowed(c.Request.URL.Path) || isMailPath(c.Request.URL.Path) {
+			if isReadOnlyDriveWriteAllowed(c.Request.URL.Path) || isMailPath(c.Request.URL.Path) ||
+				strings.HasPrefix(c.Request.URL.Path, "/me/settings/") { // свои настройки просмотра
 				c.Next()
 				return
 			}

@@ -115,10 +115,10 @@ func TestResolveFilters_ControlBoundToOwnBranch(t *testing.T) {
 	}
 }
 
-func TestResolveFilters_ManagementAndAdminCanUseRequestedBranch(t *testing.T) {
+func TestResolveFilters_AdminCanUseRequestedBranch(t *testing.T) {
 	svc := &ReportService{}
 	requested := 3
-	for _, roleID := range []int{authz.RoleManagement, authz.RoleSystemAdmin} {
+	for _, roleID := range []int{authz.RoleSystemAdmin} {
 		ownerID, scopedBranchID, err := svc.resolveFilters(1, roleID, &requested)
 		if err != nil {
 			t.Fatalf("role=%d unexpected error: %v", roleID, err)

@@ -80,7 +80,9 @@ func (d *dealRepoArchiveStub) GetLatestByClientRef(int, string) (*models.Deals, 
 
 func TestDocumentArchiveAndDeletePermissions(t *testing.T) {
 	docRepo := &docRepoArchiveStub{doc: &models.Document{ID: 1, DealID: 10, FilePath: "x.pdf"}}
-	svc := &DocumentService{DocRepo: docRepo, DealRepo: &dealRepoArchiveStub{deal: &models.Deals{ID: 10, OwnerID: 200}}}
+	branch := 1
+	svc := &DocumentService{DocRepo: docRepo, DealRepo: &dealRepoArchiveStub{deal: &models.Deals{ID: 10, OwnerID: 200, BranchID: &branch}},
+		UserRepo: &docScopeUserRepoStub{user: &models.User{BranchID: &branch}}}
 
 	if err := svc.DeleteDocument(1, 200, authz.RoleManagement); err == nil || err.Error() != "forbidden" {
 		t.Fatalf("expected forbidden for non-admin delete")

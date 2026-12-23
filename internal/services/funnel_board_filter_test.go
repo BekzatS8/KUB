@@ -103,3 +103,16 @@ func TestResolveBoardFilter_BranchPassesThrough(t *testing.T) {
 		t.Fatalf("branch must survive explicit owner, got %+v", f)
 	}
 }
+
+// «Мои лиды» — только свои, «Новые» — только без ответственного (ТЗ «Доработки
+// Ziperion» п.3).
+func TestResolveBoardFilter_OwnAndNew(t *testing.T) {
+	own := resolveBoardFilter(BoardQuery{OwnerScope: BoardOwnerScopeOwn}, 7, authz.RoleSales)
+	if own.OwnerID == nil || *own.OwnerID != 7 || own.IncludeUnowned || own.UnownedOnly {
+		t.Errorf("own: %+v", own)
+	}
+	fresh := resolveBoardFilter(BoardQuery{OwnerScope: BoardOwnerScopeNew}, 7, authz.RoleSales)
+	if !fresh.UnownedOnly || fresh.OwnerID != nil {
+		t.Errorf("new: %+v", fresh)
+	}
+}

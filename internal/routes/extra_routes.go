@@ -22,6 +22,7 @@ type ExtraHandlers struct {
 	Templates *handlers.ClientTemplatesHandler
 	Activity  *handlers.ActivityHandler
 	LeadBulk  *handlers.LeadBulkHandler
+	UserPrefs *handlers.UserSettingsHandler
 }
 
 // RegisterSitePublicRoutes — API для сервера сайта kubvisa.kz (07.12.2026).
@@ -51,7 +52,13 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 	// Массовые действия с лидами и очистка корзины (21.12.2026); права — в обработчике.
 	if h.LeadBulk != nil {
 		r.POST("/leads/bulk", h.LeadBulk.Bulk)
+		r.GET("/leads/ids", h.LeadBulk.IDs)
 		r.DELETE("/leads/trash", h.LeadBulk.EmptyTrash)
+	}
+	// Личные настройки просмотра и ночной режим (ТЗ «Доработки Ziperion» п.3–4).
+	if h.UserPrefs != nil {
+		r.GET("/me/settings", h.UserPrefs.Get)
+		r.PUT("/me/settings/:key", h.UserPrefs.Save)
 	}
 	// Замечания 13.12.2026: логотип организации, соцсети и интересы в профиле.
 	if h.Settings != nil {
@@ -144,9 +151,10 @@ func RegisterExtraRoutes(r *gin.Engine, h ExtraHandlers) {
 		}
 		st := r.Group("/site-tickets")
 		{
-			// Раздел «Обращения с сайта» — только руководство и админ (17.12.2026).
+			// Раздел «Обращения с сайта» — только админ (руководству закрыт: ТЗ
+			// «Доработки Ziperion» п.6).
 			// Обращение из карточки клиента (/:id, ответ, статус) — как раньше.
-			sectionOnly := middleware.RequireRoles(authz.RoleManagement, authz.RoleSystemAdmin)
+			sectionOnly := middleware.RequireRoles(authz.RoleSystemAdmin)
 			st.GET("", sectionOnly, h.Site.StaffList)
 			st.GET("/count", sectionOnly, h.Site.StaffCount)
 			st.GET("/requests", sectionOnly, h.Site.StaffLeadRequests)

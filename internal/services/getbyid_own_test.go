@@ -129,8 +129,8 @@ func TestGetByID_Lead_HRForbidden(t *testing.T) {
 	}
 }
 
-func TestGetByID_Lead_AdminManagementAccessAll(t *testing.T) {
-	for _, roleID := range []int{authz.RoleSystemAdmin, authz.RoleManagement} {
+func TestGetByID_Lead_AdminAccessAll(t *testing.T) {
+	for _, roleID := range []int{authz.RoleSystemAdmin} {
 		scope, err := resolveLeadScope(1, roleID, nil)
 		if err != nil {
 			t.Errorf("role %d: unexpected error: %v", roleID, err)

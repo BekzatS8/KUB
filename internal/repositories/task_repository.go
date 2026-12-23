@@ -318,6 +318,13 @@ func buildTaskFilterWhere(filter models.TaskFilter, startAt int) (string, []inte
 		args = append(args, *filter.ParticipantID)
 		argID++
 	}
+	if scope := filter.BranchOrParticipant; scope != nil {
+		conditions = append(conditions, fmt.Sprintf(
+			"(tasks.branch_id = $%d OR EXISTS (SELECT 1 FROM task_assignees ta WHERE ta.task_id = tasks.id AND ta.user_id = $%d) OR tasks.assignee_id = $%d OR tasks.creator_id = $%d)",
+			argID, argID+1, argID+1, argID+1))
+		args = append(args, scope.BranchID, scope.UserID)
+		argID += 2
+	}
 	if filter.BranchID != nil {
 		conditions = append(conditions, fmt.Sprintf("branch_id = $%d", argID))
 		args = append(args, *filter.BranchID)

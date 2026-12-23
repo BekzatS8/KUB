@@ -60,7 +60,9 @@ var baseRolePermissions = map[string][]Permission{
 			"clients.view", "clients.create", "clients.update",
 			"documents.view", "documents.create", "documents.update", "documents.send",
 			"tasks.view", "tasks.create", "tasks.update", "reports.view", "chat.view", "messenger.view", "telephony.view", "funnels.view",
-			"users.view", "users.create", "users.update", "users.delete", "users.block",
+			// Раздел «Пользователи» руководству закрыт (ТЗ «Доработки Ziperion» п.6);
+			// users.view остаётся — списки сотрудников в фильтрах и формах.
+			"users.view",
 			"branches.view",
 		),
 		Permission{Action: "approvals.create", Scope: ScopeOwn},

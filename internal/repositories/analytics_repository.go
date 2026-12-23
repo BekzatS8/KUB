@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -30,6 +31,9 @@ type AnalyticsFilter struct {
 	UserID   *int
 	FunnelID *int
 	Source   string
+	// OnlyBranchStaff — в разбивке по сотрудникам только люди филиала BranchID
+	// (руководство, ТЗ «Доработки Ziperion» п.7).
+	OnlyBranchStaff bool
 }
 
 type AnalyticsRepository struct{ db *sql.DB }
@@ -549,7 +553,7 @@ func (r *AnalyticsRepository) Employees(ctx context.Context, f AnalyticsFilter) 
 			args[i] = id
 			ph[i] = fmt.Sprintf("$%d", i+1)
 		}
-		rs, err := r.db.QueryContext(ctx, `SELECT u.id, `+userDisplayName("u")+`, COALESCE(ro.name, ''), COALESCE(br.name, '')
+		rs, err := r.db.QueryContext(ctx, `SELECT u.id, `+userDisplayName("u")+`, COALESCE(ro.name, ''), COALESCE(br.name, ''), COALESCE(u.branch_id, 0)
 			FROM users u LEFT JOIN roles ro ON ro.id = u.role_id LEFT JOIN branches br ON br.id = u.branch_id
 			WHERE u.id IN (`+strings.Join(ph, ",")+`)`, args...)
 		if err != nil {
@@ -558,9 +562,14 @@ func (r *AnalyticsRepository) Employees(ctx context.Context, f AnalyticsFilter) 
 		for rs.Next() {
 			var id int
 			var name, role, branch string
-			if err := rs.Scan(&id, &name, &role, &branch); err != nil {
+			var branchID int
+			if err := rs.Scan(&id, &name, &role, &branch, &branchID); err != nil {
 				rs.Close()
 				return nil, err
+			}
+			if f.OnlyBranchStaff && f.BranchID != nil && branchID != *f.BranchID {
+				delete(by, id)
+				continue
 			}
 			if x := by[id]; x != nil {
 				x.Name, x.Role, x.Branch = name, role, branch
@@ -696,10 +705,22 @@ type AnalyticsOptions struct {
 	Sources  []string          `json:"sources"`
 }
 
-func (r *AnalyticsRepository) Options(ctx context.Context) (*AnalyticsOptions, error) {
+// UserBranchID — филиал сотрудника (0 — не назначен).
+func (r *AnalyticsRepository) UserBranchID(ctx context.Context, userID int) (int, error) {
+	var id int
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(branch_id, 0) FROM users WHERE id = $1`, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+// Options — списки для фильтров; branchID > 0 — только этот филиал и его
+// сотрудники.
+func (r *AnalyticsRepository) Options(ctx context.Context, branchID int) (*AnalyticsOptions, error) {
 	o := &AnalyticsOptions{Branches: []AnalyticsOption{}, Users: []AnalyticsOption{}, Funnels: []AnalyticsOption{}, Sources: []string{}}
-	scan := func(query string, dst *[]AnalyticsOption, withExtra bool) error {
-		rs, err := r.db.QueryContext(ctx, query)
+	scan := func(query string, dst *[]AnalyticsOption, withExtra bool, args ...any) error {
+		rs, err := r.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -717,14 +738,14 @@ func (r *AnalyticsRepository) Options(ctx context.Context) (*AnalyticsOptions, e
 		}
 		return rs.Err()
 	}
-	if err := scan(`SELECT id, name FROM branches WHERE is_active ORDER BY name`, &o.Branches, false); err != nil {
+	if err := scan(`SELECT id, name FROM branches WHERE is_active AND ($1 = 0 OR id = $1) ORDER BY name`, &o.Branches, false, branchID); err != nil {
 		return nil, err
 	}
 	// Сотрудники, которые ведут клиентов: без кадров и офис-менеджера.
 	if err := scan(`SELECT u.id, `+userDisplayName("u")+`, COALESCE(u.branch_id, 0), COALESCE(ro.name, '')
 		FROM users u LEFT JOIN roles ro ON ro.id = u.role_id
-		WHERE u.is_active AND COALESCE(ro.code, '') NOT IN ('hr', 'legal')
-		ORDER BY 2`, &o.Users, true); err != nil {
+		WHERE u.is_active AND COALESCE(ro.code, '') NOT IN ('hr', 'legal') AND ($1 = 0 OR u.branch_id = $1)
+		ORDER BY 2`, &o.Users, true, branchID); err != nil {
 		return nil, err
 	}
 	if err := scan(`SELECT id, name FROM funnels WHERE is_active ORDER BY sort_order, id`, &o.Funnels, false); err != nil {

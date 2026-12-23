@@ -294,12 +294,115 @@ func (s *LeadService) Delete(id int, userID, roleID int) error {
 	return s.Repo.SoftDelete(id, userID)
 }
 
-// RestoreLead возвращает лид из корзины (только админ).
+// ErrLeadClosed — лид оформлен в сделку или лежит в архиве завершённых дел:
+// массовые действия его не трогают (ТЗ «Доработки Ziperion» п.2).
+var ErrLeadClosed = errors.New("lead is archived or converted")
+
+// RestoreLead возвращает лид из корзины или из отказников в общий список на
+// этап «Новые» для повторной обработки (только админ, ТЗ «Доработки Ziperion»
+// п.2). Оформленный или архивный лид возвращается из корзины как был.
 func (s *LeadService) RestoreLead(id, userID, roleID int) error {
 	if !authz.CanHardDeleteBusinessEntity(roleID) {
 		return ErrForbidden
 	}
-	return s.Repo.Restore(id)
+	lead, err := s.Repo.GetByIDWithArchiveScope(id, repositories.ArchiveScopeDeleted)
+	if err != nil {
+		return err
+	}
+	from := "Из корзины"
+	if lead == nil {
+		if lead, err = s.Repo.GetByID(id); err != nil {
+			return err
+		}
+		if lead == nil || lead.Status != "cancelled" {
+			return ErrLeadNotFound
+		}
+		from = "Из отказников"
+	} else if lead.IsArchived || lead.Status == "converted" {
+		return s.Repo.Restore(id)
+	}
+	if err := s.Repo.RestoreToNew(id); err != nil {
+		return err
+	}
+	if err := s.Repo.AddHistory(context.Background(), id, userID, models.LeadHistoryEntry{
+		Action: "restored", Comment: from + " — в общий список, этап «Новые»",
+	}); err != nil {
+		log.Printf("[lead][history] lead=%d restore: %v", id, err)
+	}
+	s.notifyLeadBoard(lead)
+	return nil
+}
+
+// RejectLead переносит лид в «Отказники»: на этап отказа его воронки, а если
+// такого этапа нет — статусом «отказ» (массовое действие админа).
+func (s *LeadService) RejectLead(id, userID, roleID int) error {
+	if roleID != authz.RoleSystemAdmin {
+		return ErrForbidden
+	}
+	lead, err := s.Repo.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if lead == nil {
+		return ErrLeadNotFound
+	}
+	if lead.Status == "cancelled" {
+		return nil
+	}
+	if lead.FunnelID != nil && s.StageRepo != nil {
+		stages, err := s.StageRepo.ListByFunnel(*lead.FunnelID)
+		if err != nil {
+			return err
+		}
+		var target *models.FunnelStage
+		for _, st := range stages {
+			if st.IsActive && st.IsRejection {
+				target = st
+				break
+			}
+			if st.IsActive && st.Type == "lost" && target == nil {
+				target = st
+			}
+		}
+		if target != nil {
+			return s.MoveToStage(id, target.ID, userID, roleID)
+		}
+	}
+	if err := s.Repo.UpdateStatus(id, "cancelled"); err != nil {
+		return err
+	}
+	if err := s.Repo.AddHistory(context.Background(), id, userID, models.LeadHistoryEntry{
+		Action: "stage_moved", Field: "stage", NewValue: "Отказ",
+	}); err != nil {
+		log.Printf("[lead][history] lead=%d reject: %v", id, err)
+	}
+	s.notifyLeadBoard(lead)
+	return nil
+}
+
+// EnsureOpenLead — лид ещё в работе или в отказниках: не в архиве завершённых
+// дел и не оформлен в сделку.
+func (s *LeadService) EnsureOpenLead(id int) error {
+	lead, err := s.Repo.GetByIDWithArchiveScope(id, repositories.ArchiveScopeAll)
+	if err != nil {
+		return err
+	}
+	if lead == nil {
+		return ErrLeadNotFound
+	}
+	if lead.IsArchived || lead.Status == "converted" {
+		return ErrLeadClosed
+	}
+	return nil
+}
+
+// ListIDs — номера всех лидов по фильтру списка (выбор «все результаты»),
+// только админ.
+func (s *LeadService) ListIDs(roleID int, filter repositories.LeadListFilter, scope repositories.ArchiveScope) ([]int, error) {
+	if roleID != authz.RoleSystemAdmin {
+		return nil, ErrForbidden
+	}
+	return s.Repo.ListIDsWithFilterAndArchiveScope(filter, scope)
 }
 
 // PurgeLead окончательно удаляет лид из корзины (только админ).
@@ -492,7 +595,13 @@ func (s *LeadService) MoveToStage(id, stageID, userID, roleID int) error {
 		return ErrForbidden
 	}
 	claim := s.claimsOwnershipOnMove(lead, userID, roleID)
-	if err := s.Repo.MoveStage(id, stageID, userID, claim); err != nil {
+	// Админ и руководство двигают карточку, не становясь ответственными: иначе
+	// массовый перенос ничьих лидов записывал бы их все на администратора.
+	actorID := userID
+	if authz.IsElevated(roleID) {
+		actorID = 0
+	}
+	if err := s.Repo.MoveStage(id, stageID, actorID, claim); err != nil {
 		return err
 	}
 	if claim {

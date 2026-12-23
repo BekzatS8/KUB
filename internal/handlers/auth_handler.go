@@ -50,16 +50,23 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	log.Printf("[auth][login] attempt email=%q", email)
 	// Капча проверяется до пароля: бот, не прошедший её, не узнаёт, верен ли
 	// пароль, и не нагружает bcrypt.
-	if h.captcha != nil && !h.captcha.Verify(req.CaptchaID, req.CaptchaAnswer) {
-		log.Printf("[auth][login] captcha failed email=%q ip=%s", email, c.ClientIP())
-		badRequestWithCode(c, "captcha_invalid", "Неверный код с картинки — введите новый")
-		return
+	if h.captcha != nil {
+		switch h.captcha.Check(req.CaptchaID, req.CaptchaAnswer) {
+		case services.CaptchaExpired:
+			log.Printf("[auth][login] captcha expired email=%q ip=%s", email, c.ClientIP())
+			badRequestWithCode(c, "captcha_expired", "Срок действия кода истёк. Введите код с новой картинки")
+			return
+		case services.CaptchaWrong:
+			log.Printf("[auth][login] captcha failed email=%q ip=%s", email, c.ClientIP())
+			badRequestWithCode(c, "captcha_invalid", "Неверный код с картинки. Введите код повторно")
+			return
+		}
 	}
 
 	user, err := h.userService.GetAuthUserByEmail(email)
 	if err != nil || user == nil {
 		log.Printf("[auth][login] user not found by email=%q: err=%v", email, err)
-		unauthorized(c, "Invalid email or password")
+		unauthorized(c, "Неверный логин или пароль. Проверьте введённые данные")
 		return
 	}
 	if !user.IsActive {
@@ -81,14 +88,14 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	if ph == "" {
 		log.Printf("[auth][login] empty password_hash in DB for userID=%d email=%q", user.ID, email)
-		unauthorized(c, "Invalid email or password")
+		unauthorized(c, "Неверный логин или пароль. Проверьте введённые данные")
 		return
 	}
 
 	pw := strings.TrimSpace(req.Password)
 	if !h.authService.VerifyPassword(ph, pw) {
 		log.Printf("[auth][login] bcrypt mismatch for userID=%d email=%q", user.ID, email)
-		unauthorized(c, "Invalid email or password")
+		unauthorized(c, "Неверный логин или пароль. Проверьте введённые данные")
 		return
 	}
 	log.Printf("[auth][login] password OK for userID=%d", user.ID)

@@ -322,6 +322,10 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		uid := userID
 		filter.HiddenVisibilityUserID = &uid
 	}
+	if roleID == authz.RoleManagement && scope == repositories.ArchiveScopeActiveOnly {
+		uid := userID
+		filter.SigningOnlyFor = &uid
+	}
 
 	if paginate {
 		docs, total, err := h.Service.ListDocumentsWithFilterAndArchiveScopeAndTotal(size, offset, filter, scope)
@@ -985,7 +989,8 @@ func isAllowedDocumentScope(scope string) bool {
 }
 
 // allowedDocumentScopes returns the document scopes a role is allowed to list.
-// nil means "no restriction": admin and management browse every department.
+// nil means "no restriction": admin browses every department. Руководство —
+// только документы по сделкам, на подписание (ТЗ «Доработки Ziperion» п.7).
 // The order matters for the UI — the department's own scope comes first.
 func allowedDocumentScopes(roleID int) []string {
 	switch roleID {
@@ -1001,6 +1006,8 @@ func allowedDocumentScopes(roleID int) []string {
 		return []string{"visa", "deal"}
 	case authz.RolePartner:
 		return []string{"partner"}
+	case authz.RoleManagement:
+		return []string{"deal"}
 	default:
 		return nil
 	}
@@ -1041,8 +1048,8 @@ func (h *DocumentHandler) UploadWithMeta(c *gin.Context) {
 		badRequest(c, "scope must be a department scope")
 		return
 	}
-	// каждый отдел загружает только в свой scope; админ и руководство — в любой
-	if roleID != authz.RoleSystemAdmin && roleID != authz.RoleManagement {
+	// каждый отдел загружает только в свой scope; админ — в любой
+	if roleID != authz.RoleSystemAdmin {
 		if own := documentScopeForRole(roleID); own == "" || own != scope {
 			forbidden(c, "Forbidden scope for your role")
 			return

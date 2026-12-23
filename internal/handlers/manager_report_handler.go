@@ -320,43 +320,63 @@ func (h *ManagerReportHandler) PurgeMy(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
-// teamDepartment — чьи отчёты видит сотрудник на «Отчётах сотрудников»:
-// руководство/админ/ОКК — всех (0); визовый отдел — коллег своего отдела, с
-// правом редактировать (замечание 30.11.2026). ok=false — никого.
-func (h *ManagerReportHandler) teamDepartment(c *gin.Context) (int, bool) {
+// team — чьи отчёты видит сотрудник на «Отчётах сотрудников»: админ и ОКК —
+// всех; руководство — сотрудников своего филиала, без других руководителей (ТЗ
+// «Доработки Ziperion» п.7); визовый отдел — коллег своего отдела, с правом
+// редактировать (замечание 30.11.2026). ok=false — никого.
+func (h *ManagerReportHandler) team(c *gin.Context) (repositories.ManagerReportScope, bool) {
 	userID, roleID := getUserAndRole(c)
-	if authz.CanViewAllBusinessData(roleID) {
-		return 0, true
+	none := repositories.ManagerReportScope{}
+	switch {
+	case roleID == authz.RoleManagement:
+		_, branch, _, err := h.repo.UserReportInfo(c.Request.Context(), userID)
+		if err != nil || branch == 0 {
+			return none, false
+		}
+		return repositories.ManagerReportScope{BranchID: branch, HideManagers: true}, true
+	case authz.CanViewAllBusinessData(roleID):
+		return none, true
+	case roleID == authz.RoleVisa:
+		dept, _, _, err := h.repo.UserReportInfo(c.Request.Context(), userID)
+		if err != nil || dept == 0 {
+			return none, false
+		}
+		return repositories.ManagerReportScope{DepartmentID: dept}, true
 	}
-	if roleID != authz.RoleVisa {
-		return 0, false
-	}
-	dept, err := h.repo.UserDepartmentID(c.Request.Context(), userID)
-	if err != nil || dept == 0 {
-		return 0, false
-	}
-	return dept, true
+	return none, false
 }
 
-// inTeam — сотрудник ownerID в пределах отдела dept (0 — любой).
-func (h *ManagerReportHandler) inTeam(c *gin.Context, dept, ownerID int) bool {
-	if dept == 0 {
+// inTeam — отчёты сотрудника ownerID входят в область team.
+func (h *ManagerReportHandler) inTeam(c *gin.Context, team repositories.ManagerReportScope, ownerID int) bool {
+	if team == (repositories.ManagerReportScope{}) {
 		return true
 	}
-	d, err := h.repo.UserDepartmentID(c.Request.Context(), ownerID)
-	return err == nil && d == dept
+	if userID, _ := getUserAndRole(c); userID == ownerID {
+		return true
+	}
+	dept, branch, role, err := h.repo.UserReportInfo(c.Request.Context(), ownerID)
+	if err != nil || role == 0 {
+		return false
+	}
+	if team.DepartmentID != 0 && dept != team.DepartmentID {
+		return false
+	}
+	if team.BranchID != 0 && branch != team.BranchID {
+		return false
+	}
+	return !team.HideManagers || !authz.IsFullAccess(role)
 }
 
 // List — GET /reports/table: сотрудники, которые ведут отчёты
 // (руководство/админ/КК: кто, сколько отчётов, когда обновлял; визовый
 // отдел — только коллеги по отделу).
 func (h *ManagerReportHandler) List(c *gin.Context) {
-	dept, ok := h.teamDepartment(c)
+	team, ok := h.team(c)
 	if !ok {
 		forbidden(c, "Forbidden")
 		return
 	}
-	owners, err := h.repo.ListOwnersInDepartment(c.Request.Context(), dept)
+	owners, err := h.repo.ListOwnersInScope(c.Request.Context(), team)
 	if err != nil {
 		internalError(c, "Failed to list reports")
 		return
@@ -367,7 +387,7 @@ func (h *ManagerReportHandler) List(c *gin.Context) {
 // ListByUser — GET /reports/table/user/:id: отчёты сотрудника без содержимого
 // (руководство/админ/КК выбирают, какой открыть).
 func (h *ManagerReportHandler) ListByUser(c *gin.Context) {
-	dept, ok := h.teamDepartment(c)
+	team, ok := h.team(c)
 	if !ok {
 		forbidden(c, "Forbidden")
 		return
@@ -377,7 +397,7 @@ func (h *ManagerReportHandler) ListByUser(c *gin.Context) {
 		badRequest(c, "Invalid user id")
 		return
 	}
-	if !h.inTeam(c, dept, targetID) {
+	if !h.inTeam(c, team, targetID) {
 		forbidden(c, "Forbidden")
 		return
 	}
@@ -392,7 +412,7 @@ func (h *ManagerReportHandler) ListByUser(c *gin.Context) {
 // GetReport — GET /reports/table/report/:id: любой отчёт с содержимым
 // (руководство/админ/КК, только просмотр).
 func (h *ManagerReportHandler) GetReport(c *gin.Context) {
-	dept, ok := h.teamDepartment(c)
+	team, ok := h.team(c)
 	if !ok {
 		forbidden(c, "Forbidden")
 		return
@@ -406,7 +426,7 @@ func (h *ManagerReportHandler) GetReport(c *gin.Context) {
 		internalError(c, "Failed to load report")
 		return
 	}
-	if rep == nil || !h.inTeam(c, dept, rep.UserID) {
+	if rep == nil || !h.inTeam(c, team, rep.UserID) {
 		notFound(c, NotFoundCode, "Отчёт не найден")
 		return
 	}
@@ -423,8 +443,8 @@ func (h *ManagerReportHandler) SaveReport(c *gin.Context) {
 		return
 	}
 	if !authz.CanManageSystem(roleID) {
-		dept, ok := h.teamDepartment(c)
-		if !ok || dept == 0 {
+		team, ok := h.team(c)
+		if !ok || team.DepartmentID == 0 {
 			forbidden(c, "Forbidden")
 			return
 		}
@@ -433,7 +453,7 @@ func (h *ManagerReportHandler) SaveReport(c *gin.Context) {
 			internalError(c, "Failed to save report")
 			return
 		}
-		if existing == nil || !h.inTeam(c, dept, existing.UserID) {
+		if existing == nil || !h.inTeam(c, team, existing.UserID) {
 			notFound(c, NotFoundCode, "Отчёт не найден")
 			return
 		}
@@ -559,7 +579,7 @@ func (h *ManagerReportHandler) PurgeReport(c *gin.Context) {
 // ExportReport — GET /reports/table/report/:id/export: выгрузка отчёта в xlsx.
 // Доступно тем, кто видит чужие отчёты (админ/руководство/КК).
 func (h *ManagerReportHandler) ExportReport(c *gin.Context) {
-	dept, ok := h.teamDepartment(c)
+	team, ok := h.team(c)
 	if !ok {
 		forbidden(c, "Forbidden")
 		return
@@ -573,7 +593,7 @@ func (h *ManagerReportHandler) ExportReport(c *gin.Context) {
 		internalError(c, "Failed to load report")
 		return
 	}
-	if rep == nil || !h.inTeam(c, dept, rep.UserID) {
+	if rep == nil || !h.inTeam(c, team, rep.UserID) {
 		notFound(c, NotFoundCode, "Отчёт не найден")
 		return
 	}
@@ -675,12 +695,12 @@ func (h *ManagerReportHandler) loadOwned(c *gin.Context, userID int) (*repositor
 // и тексту внутри (ТЗ «доработки CRM КУБ», п.12). Тем же, кто видит отчёты
 // всех сотрудников: руководство, админ, ОКК.
 func (h *ManagerReportHandler) Search(c *gin.Context) {
-	dept, ok := h.teamDepartment(c)
+	team, ok := h.team(c)
 	if !ok {
 		forbidden(c, "Forbidden")
 		return
 	}
-	items, err := h.repo.SearchInDepartment(c.Request.Context(), c.Query("q"), 100, dept)
+	items, err := h.repo.SearchInScope(c.Request.Context(), c.Query("q"), 100, team)
 	if err != nil {
 		internalError(c, "Failed to search reports")
 		return

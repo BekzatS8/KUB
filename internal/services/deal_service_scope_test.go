@@ -80,9 +80,10 @@ func TestDealListForRole_UnknownRoleForbidden(t *testing.T) {
 
 // ─── Part 1: resolveDealScope per role ───────────────────────────────────────
 
-// TestResolveDealScope_AdminManagementAll confirms admin and management get ScopeKindAll.
-func TestResolveDealScope_AdminManagementAll(t *testing.T) {
-	for _, roleID := range []int{authz.RoleSystemAdmin, authz.RoleManagement} {
+// TestResolveDealScope_AdminAll confirms admin gets ScopeKindAll (руководство —
+// свой филиал, ТЗ «Доработки Ziperion» п.7).
+func TestResolveDealScope_AdminAll(t *testing.T) {
+	for _, roleID := range []int{authz.RoleSystemAdmin} {
 		scope, err := resolveDealScope(1, roleID, nil)
 		if err != nil {
 			t.Errorf("role %d: unexpected error: %v", roleID, err)
@@ -100,7 +101,7 @@ func TestResolveDealScope_AdminManagementAll(t *testing.T) {
 func TestResolveDealScope_BranchRolesReturnBranch(t *testing.T) {
 	branchID := 5
 	userRepo := &docScopeUserRepoStub{user: &models.User{BranchID: &branchID}}
-	for _, roleID := range []int{authz.RoleSales} {
+	for _, roleID := range []int{authz.RoleSales, authz.RoleManagement} {
 		scope, err := resolveDealScope(100, roleID, userRepo)
 		if err != nil {
 			t.Errorf("role %d: unexpected error: %v", roleID, err)

@@ -81,21 +81,37 @@ func resolveUserBranch(userID int, userRepo repositories.UserRepository) (*int, 
 	return u.BranchID, nil
 }
 
+// managementBranchScope — руководитель работает со своим филиалом (ТЗ
+// «Доработки Ziperion» п.7). Без филиала в профиле доступа нет.
+func managementBranchScope(userID int, userRepo repositories.UserRepository) (DataScope, error) {
+	branchID, err := resolveUserBranch(userID, userRepo)
+	if err != nil {
+		return DataScope{Kind: ScopeKindForbidden}, err
+	}
+	return DataScope{Kind: ScopeKindBranch, BranchID: branchID}, nil
+}
+
 // resolveLeadScope returns the DataScope for the leads entity.
 //
 // LEADS mapping (обратная связь заказчика 22.08.2026 — разделение по филиалам):
-//   admin / management / quality_control → All (надведомственные роли, все филиалы)
-//   sales / visa / partner               → Branch (только свой филиал)
+//   admin / quality_control              → All (все филиалы)
+//   management / sales / visa / partner  → Branch (только свой филиал)
 //   hr / legal / unknown                 → Forbidden
+//
+// Руководство видит лиды только своего филиала с ТЗ «Доработки Ziperion» п.7
+// (23.12.2026); раньше — всех филиалов.
 //
 // Каналы Wazzup разделены по номерам = по филиалам, поэтому входящий лид
 // приходит в свой филиал, и менеджер видит лиды только своего филиала. Раньше
 // был общий пул (ScopeKindAll, обратная связь 24.07.2026) — заказчик отменил.
 func resolveLeadScope(userID, roleID int, userRepo repositories.UserRepository) (DataScope, error) {
 	switch roleID {
-	case authz.RoleManagement, authz.RoleSystemAdmin, authz.RoleControl:
+	case authz.RoleSystemAdmin, authz.RoleControl:
 		// quality_control is a read-only observer (enforced separately).
 		return DataScope{Kind: ScopeKindAll}, nil
+	case authz.RoleManagement:
+		// Свой филиал целиком, включая закрытые отделы.
+		return managementBranchScope(userID, userRepo)
 	case authz.RoleOperator:
 		// Оператор видит лиды только своего филиала (ответ заказчика в ТЗ) —
 		// новые нераспределённые, свои и переданные им в продажи.
@@ -387,16 +403,19 @@ type dealListRepo interface {
 //
 // DEALS mapping (preserves legacy branchScopeForRole semantics from deal_service.go):
 //
-//	admin / management                → All
+//	admin                             → All
+//	management                        → Branch(user.BranchID), все отделы
 //	sales                             → Branch(user.BranchID) + свой отдел
 //	visa                              → All (только просмотр)
 //	quality_control                   → All
 //	partner / hr / legal / unknown    → Forbidden
 func resolveDealScope(userID, roleID int, userRepo repositories.UserRepository) (DataScope, error) {
 	switch roleID {
-	case authz.RoleManagement, authz.RoleSystemAdmin, authz.RoleControl:
+	case authz.RoleSystemAdmin, authz.RoleControl:
 		// quality_control observes all deals (read-only enforced elsewhere).
 		return DataScope{Kind: ScopeKindAll}, nil
+	case authz.RoleManagement:
+		return managementBranchScope(userID, userRepo)
 	case authz.RoleVisa:
 		// Отдел сопровождения ведёт клиентов после продажи и смотрит сделки
 		// всех филиалов (замечание 11.12.2026); менять их не может — прав

@@ -333,28 +333,35 @@ func (r *ManagerReportRepository) DeleteByID(ctx context.Context, id int, delete
 	return n > 0, err
 }
 
+// ManagerReportScope — чьи отчёты доступны: отдел (0 — любой), филиал (0 —
+// любой); HideManagers — без отчётов руководителей и администраторов.
+type ManagerReportScope struct {
+	DepartmentID int
+	BranchID     int
+	HideManagers bool
+}
+
+// UserReportInfo — отдел, филиал и роль автора отчёта.
+func (r *ManagerReportRepository) UserReportInfo(ctx context.Context, userID int) (dept, branch, role int, err error) {
+	err = r.db.QueryRowContext(ctx, `SELECT COALESCE(department_id, 0), COALESCE(branch_id, 0), COALESCE(role_id, 0) FROM users WHERE id = $1`, userID).
+		Scan(&dept, &branch, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("get report author: %w", err)
+	}
+	return dept, branch, role, nil
+}
+
 // ListOwners возвращает сотрудников, у которых есть отчёты, — список для
 // руководителя/КК: кто ведёт отчёты, сколько их и когда обновлялись.
 func (r *ManagerReportRepository) ListOwners(ctx context.Context) ([]*ManagerReportOwner, error) {
-	return r.ListOwnersInDepartment(ctx, 0)
+	return r.ListOwnersInScope(ctx, ManagerReportScope{})
 }
 
-// UserDepartmentID — отдел сотрудника (0 — без отдела или нет такого).
-func (r *ManagerReportRepository) UserDepartmentID(ctx context.Context, userID int) (int, error) {
-	var dept int
-	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(department_id, 0) FROM users WHERE id = $1`, userID).Scan(&dept)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("get user department: %w", err)
-	}
-	return dept, nil
-}
-
-// ListOwnersInDepartment — как ListOwners, но только сотрудники отдела
-// departmentID (0 — все отделы).
-func (r *ManagerReportRepository) ListOwnersInDepartment(ctx context.Context, departmentID int) ([]*ManagerReportOwner, error) {
+// ListOwnersInScope — как ListOwners, но в пределах доступной области.
+func (r *ManagerReportRepository) ListOwnersInScope(ctx context.Context, scope ManagerReportScope) ([]*ManagerReportOwner, error) {
 	const q = `
 		SELECT mr.user_id,
 		       COALESCE(NULLIF(BTRIM(CONCAT_WS(' ', u.last_name, u.first_name)), ''), u.email) AS user_name,
@@ -367,10 +374,12 @@ func (r *ManagerReportRepository) ListOwnersInDepartment(ctx context.Context, de
 		  -- ему самому в «Мои отчёты», в списке «Отчёты сотрудников» их нет
 		  AND u.role_id <> 50
 		  AND ($1 = 0 OR u.department_id = $1)
+		  AND ($2 = 0 OR u.branch_id = $2)
+		  AND (NOT $3 OR u.role_id <> 40)
 		GROUP BY mr.user_id, user_name
 		ORDER BY updated_at DESC
 	`
-	rows, err := r.db.QueryContext(ctx, q, departmentID)
+	rows, err := r.db.QueryContext(ctx, q, scope.DepartmentID, scope.BranchID, scope.HideManagers)
 	if err != nil {
 		return nil, fmt.Errorf("list manager report owners: %w", err)
 	}
@@ -403,12 +412,11 @@ type ManagerReportHit struct {
 // Search ищет отчёты сотрудников по названию и по тексту внутри (ТЗ
 // «доработки CRM КУБ», п.12). Сначала совпадения по названию.
 func (r *ManagerReportRepository) Search(ctx context.Context, query string, limit int) ([]*ManagerReportHit, error) {
-	return r.SearchInDepartment(ctx, query, limit, 0)
+	return r.SearchInScope(ctx, query, limit, ManagerReportScope{})
 }
 
-// SearchInDepartment — поиск по отчётам сотрудников отдела departmentID (0 —
-// всех отделов).
-func (r *ManagerReportRepository) SearchInDepartment(ctx context.Context, query string, limit, departmentID int) ([]*ManagerReportHit, error) {
+// SearchInScope — поиск по отчётам сотрудников доступной области.
+func (r *ManagerReportRepository) SearchInScope(ctx context.Context, query string, limit int, scope ManagerReportScope) ([]*ManagerReportHit, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return []*ManagerReportHit{}, nil
@@ -428,9 +436,11 @@ func (r *ManagerReportRepository) SearchInDepartment(ctx context.Context, query 
 		WHERE mr.deleted_at IS NULL
 		  AND (LOWER(mr.title) LIKE $1 OR LOWER(mr.content::text) LIKE $1)
 		  AND ($3 = 0 OR (u.department_id = $3 AND u.role_id <> 50))
+		  AND ($4 = 0 OR u.branch_id = $4)
+		  AND (NOT $5 OR u.role_id NOT IN (40, 50))
 		ORDER BY title_match DESC, mr.updated_at DESC
 		LIMIT $2
-	`, like, limit, departmentID)
+	`, like, limit, scope.DepartmentID, scope.BranchID, scope.HideManagers)
 	if err != nil {
 		return nil, fmt.Errorf("search manager reports: %w", err)
 	}

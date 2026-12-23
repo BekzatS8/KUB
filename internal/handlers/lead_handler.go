@@ -772,16 +772,39 @@ func leadListFilterFromQuery(c *gin.Context) (repositories.LeadListFilter, error
 	}
 	filter.NoDeal = c.Query("no_deal") == "1" || c.Query("no_deal") == "true"
 	filter.FunnelID, _ = strconv.Atoi(c.Query("funnel_id"))
-	filter.Source = strings.ToLower(strings.TrimSpace(c.Query("source")))
-	if filter.Source != "" {
-		switch filter.Source {
-		case "whatsapp", "telegram", "instagram", "web", "phone", "manual":
+	filter.StageID, _ = strconv.Atoi(c.Query("stage_id"))
+	filter.OwnerID, _ = strconv.Atoi(c.Query("owner_id"))
+	filter.OwnerScope = strings.ToLower(strings.TrimSpace(c.Query("owner")))
+	switch filter.OwnerScope {
+	case "", "all", "mine", "own", "new":
+	default:
+		return repositories.LeadListFilter{}, errors.New("Invalid owner")
+	}
+	filter.ViewerID, _ = getUserAndRole(c)
+	// source=whatsapp или несколько каналов через запятую, как на доске.
+	sources := []string{}
+	for _, src := range strings.Split(strings.ToLower(c.Query("source")), ",") {
+		if src = strings.TrimSpace(src); src == "" {
+			continue
+		}
+		switch src {
+		case "whatsapp", "telegram", "instagram", "web", "website", "site", "phone", "binotel", "manual":
+			sources = append(sources, src)
 		default:
 			return repositories.LeadListFilter{}, errors.New("Invalid source")
 		}
 	}
+	switch len(sources) {
+	case 0:
+	case 1:
+		filter.Source = sources[0]
+	default:
+		filter.Sources = sources
+	}
 	filter.SortBy = strings.ToLower(strings.TrimSpace(c.Query("sort_by")))
-	if filter.SortBy != "" && filter.SortBy != "created_at" && filter.SortBy != "status" && filter.SortBy != "title" {
+	switch filter.SortBy {
+	case "", "created_at", "status", "title", "phone", "source", "branch", "stage", "owner":
+	default:
 		return repositories.LeadListFilter{}, errors.New("Invalid sort_by")
 	}
 	filter.Order = strings.ToLower(strings.TrimSpace(c.Query("order")))
