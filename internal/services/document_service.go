@@ -592,8 +592,19 @@ func (s *DocumentService) PreviewTemplate(docType string) ([]byte, string, error
 	if err != nil {
 		return nil, "", err
 	}
+	// Отметки в предпросмотре пустые, лишние строки акта не показываем.
+	form := map[string]string{}
+	applyReasonCheckboxes(normalizeDocType(docType), map[string]string{"DOCS_EXTRA": `["дополнительный документ"]`}, form)
+	form["REFUND_REASON_HINT"] = "(указать причину)"
+	for i := 1; i <= len(handoverDocuments)+maxExtraHandoverDocuments; i++ {
+		form[fmt.Sprintf("DOCS_YES_%d", i)], form[fmt.Sprintf("DOCS_NO_%d", i)] = markOff, markOff
+	}
 	ph := make(map[string]string, len(keys))
 	for _, k := range keys {
+		if v, ok := form[k]; ok {
+			ph[k] = v
+			continue
+		}
 		if strings.HasSuffix(k, "__LINE") {
 			ph[k] = ""
 		} else if label, ok := previewFieldLabels[k]; ok {
@@ -2111,6 +2122,7 @@ func (s *DocumentService) CreateDocumentFromClient(
 	applyReasonCheckboxes(docType, mergedExtra, placeholders)
 	applyUKABYPlaceholders(docType, placeholders)
 	applyManualFieldPlaceholders(placeholders)
+	applyMultilineFields(placeholders)
 	if spec.Uploaded {
 		// Бланк загружен из настроек: поля, которых CRM не знает, менеджер
 		// вводит в окне создания; незаполненные остаются пустыми, а не
@@ -2133,6 +2145,7 @@ func (s *DocumentService) CreateDocumentFromClient(
 		if gen, ok := s.DocxGen.(docxPreviewer); ok && s.DocxGen != nil {
 			if keys, err := gen.TemplatePlaceholderKeys(selectedTemplate); err == nil {
 				fillHandwrittenBlanks(placeholders, keys)
+				finishReasonText(docType, placeholders)
 			}
 		}
 	}
@@ -2620,30 +2633,22 @@ func applyReasonCheckboxes(docType string, extra map[string]string, placeholders
 
 	switch docType {
 	case "refund_application":
-		applyReasonSet("REFUND", 6, "☑", "☐")
-		applyDocsMarks(extra, placeholders, 15)
+		tickOtherReason(refundReasons, extra, reasonCodes)
+		applyReasonSet("REFUND", len(refundReasons.Items), markOn, markOff)
 	case "pause_application":
 		applyReasonSet("PAUSE", 8, "X", "")
 	case "cancel_appointment":
-		applyReasonSet("CANCEL", 8, "☑", "☐")
+		tickOtherReason(cancelReasons, extra, reasonCodes)
+		applyReasonSet("CANCEL", len(cancelReasons.Items), markOn, markOff)
 	case "documents_handover_act":
-		applyDocsMarks(extra, placeholders, 15)
+		applyHandoverMarks(extra, placeholders)
 	}
 }
 
-func applyDocsMarks(extra map[string]string, placeholders map[string]string, max int) {
-	selected := parseIntSelectionList(extra["DOCS_PRESENT"])
-	for i := 1; i <= max; i++ {
-		key := fmt.Sprintf("DOCS_MARK_%d", i)
-		if explicit, ok := extra[key]; ok {
-			placeholders[key] = strings.TrimSpace(explicit)
-			continue
-		}
-		if _, ok := selected[i]; ok {
-			placeholders[key] = "✓"
-		} else {
-			placeholders[key] = ""
-		}
+// tickOtherReason — написали свою причину, но не отметили «иное»: отмечаем.
+func tickOtherReason(r *DocumentReasons, extra map[string]string, codes map[string]struct{}) {
+	if strings.TrimSpace(extra[r.TextKey]) != "" {
+		codes[r.Other] = struct{}{}
 	}
 }
 

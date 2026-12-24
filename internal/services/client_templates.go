@@ -193,6 +193,9 @@ func knownPlaceholderKeys() map[string]bool {
 	for k := range ph {
 		known[k] = true
 	}
+	for _, k := range formPlaceholderKeys() {
+		known[k] = true
+	}
 	return known
 }
 
@@ -258,6 +261,7 @@ func (l *ClientTemplateLibrary) Load(ctx context.Context) error {
 			}
 			extras := append([]ExtraKeySpec{}, spec.ExtraKeys...)
 			spec.AskKeys = unknownKeys(keys, known, spec.ExtraKeys)
+			keepFormForBlank(&spec, keys)
 			for _, k := range spec.AskKeys {
 				extras = append(extras, optional(k))
 			}

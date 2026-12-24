@@ -120,7 +120,7 @@ func readDocxEntry(t *testing.T, path, name string) string {
 	return ""
 }
 
-func TestGenerateDocxFromTemplate_CancelOtherTextEmptyRemovesParagraph(t *testing.T) {
+func TestGenerateDocxFromTemplate_RemovesMarkedParts(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
@@ -131,6 +131,8 @@ func TestGenerateDocxFromTemplate_CancelOtherTextEmptyRemovesParagraph(t *testin
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
     <w:p><w:r><w:t>Основание: {{CANCEL_REASON_TEXT}}</w:t></w:r></w:p>
+    <w:p w:rsidR="1"/>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>строка {{ROW_KEEP}}</w:t></w:r></w:p></w:tc></w:tr><w:tr w:rsidR="2"><w:tc><w:p><w:r><w:t>лишняя {{ROW_DROP}}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
     <w:p>
       <w:r><w:t>иные причины: {{CANCEL_</w:t></w:r>
       <w:r><w:t>OTHER_TEXT}}</w:t></w:r>
@@ -150,7 +152,10 @@ func TestGenerateDocxFromTemplate_CancelOtherTextEmptyRemovesParagraph(t *testin
 
 	g := NewDocxGenerator(tmpDir, tmpDir, false, "")
 	err := g.generateDocxFromTemplate(templatePath, outPath, map[string]string{
-		"CANCEL_REASON_TEXT": "Личные обстоятельства",
+		"CANCEL_REASON_TEXT": "Личные обстоятельства" + LineBreak + "вторая строка",
+		"CANCEL_OTHER_TEXT":  RemoveParagraph,
+		"ROW_KEEP":           "11",
+		"ROW_DROP":           RemoveRow,
 	})
 	if err != nil {
 		t.Fatalf("generate docx from template: %v", err)
@@ -163,7 +168,10 @@ func TestGenerateDocxFromTemplate_CancelOtherTextEmptyRemovesParagraph(t *testin
 	if strings.Contains(gotXML, "иные причины") {
 		t.Fatalf("paragraph with empty optional value was not removed: %s", gotXML)
 	}
-	if !strings.Contains(gotXML, "Личные обстоятельства") {
+	if strings.Contains(gotXML, "лишняя") || !strings.Contains(gotXML, "строка 11") || !strings.Contains(gotXML, `<w:p w:rsidR="1"/>`) {
+		t.Fatalf("строки таблицы: %s", gotXML)
+	}
+	if !strings.Contains(gotXML, "Личные обстоятельства</w:t><w:br/><w:t xml:space=\"preserve\">вторая строка") {
 		t.Fatalf("other placeholders should still be replaced: %s", gotXML)
 	}
 }
