@@ -32,6 +32,7 @@ func TestBuiltinClientBlanksRenderCompletely(t *testing.T) {
 			t.Fatalf("%s: %v", docType, err)
 		}
 		fillHandwrittenBlanks(ph, keys)
+		finishReasonText(docType, ph)
 		data, err := gen.RenderDocxToBytes(spec.TemplateFile, ph)
 		if err != nil {
 			t.Fatalf("%s: %v", docType, err)

@@ -271,10 +271,7 @@ func (g *DocxGenerator) generateDocxFromTemplate(templatePath, outPath string, p
 		// Заменяем только в XML внутри папки word/ (document.xml, header*.xml, footer*.xml и т.п.)
 		if strings.HasPrefix(f.Name, "word/") && strings.HasSuffix(f.Name, ".xml") {
 			if f.Name == "word/document.xml" {
-				data, err = applyOptionalParagraphRules(filepath.Base(templatePath), data, placeholders)
-				if err != nil {
-					return fmt.Errorf("apply optional paragraph rules in %s: %w", f.Name, err)
-				}
+				data = removeMarkedParts(data, placeholders)
 			}
 			data, err = replacePlaceholdersRunAware(data, placeholders)
 			if err != nil {
@@ -434,33 +431,41 @@ func (e *MojibakeDetectedError) Error() string { return "mojibake_detected" }
 
 var placeholderPattern = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_]+)\s*\}\}`)
 
-func applyOptionalParagraphRules(templateFile string, data []byte, placeholders map[string]string) ([]byte, error) {
-	optionalByTemplate := map[string][]string{
-		"cancel_appointment.docx": {"CANCEL_OTHER_TEXT"},
-	}
-	keys := optionalByTemplate[templateFile]
-	if len(keys) == 0 {
-		return data, nil
-	}
-	for _, key := range keys {
-		if value, ok := placeholders[key]; ok && strings.TrimSpace(value) != "" {
-			continue
+// Особые значения полей. RemoveParagraph и RemoveRow убирают из документа
+// абзац или строку таблицы, где стоит поле; LineBreak внутри значения —
+// перенос строки (U+2028).
+const (
+	RemoveParagraph = "\uE000paragraph"
+	RemoveRow       = "\uE000row"
+	LineBreak       = "\u2028"
+)
+
+var (
+	// <w:p .../> без содержимого пропускаем: иначе совпадение тянулось бы до
+	// конца следующего абзаца.
+	paragraphPattern = regexp.MustCompile(`(?s)<w:p(?:\s[^>]*[^/>])?>.*?</w:p>`)
+	rowPattern       = regexp.MustCompile(`(?s)<w:tr(?:\s[^>]*[^/>])?>.*?</w:tr>`)
+)
+
+func removeMarkedParts(data []byte, placeholders map[string]string) []byte {
+	for key, value := range placeholders {
+		switch value {
+		case RemoveParagraph:
+			data = removePartWithPlaceholder(data, paragraphPattern, key)
+		case RemoveRow:
+			data = removePartWithPlaceholder(data, rowPattern, key)
 		}
-		data = removeParagraphContainingPlaceholder(data, key)
 	}
-	return data, nil
+	return data
 }
 
-var paragraphPattern = regexp.MustCompile(`(?s)<w:p\b[^>]*>.*?</w:p>`)
-
-func removeParagraphContainingPlaceholder(data []byte, key string) []byte {
+func removePartWithPlaceholder(data []byte, part *regexp.Regexp, key string) []byte {
 	placeholder := "{{" + key + "}}"
-	return paragraphPattern.ReplaceAllFunc(data, func(paragraph []byte) []byte {
-		_, stream := extractTextNodes(paragraph)
-		if strings.Contains(stream, placeholder) {
+	return part.ReplaceAllFunc(data, func(chunk []byte) []byte {
+		if _, stream := extractTextNodes(chunk); strings.Contains(stream, placeholder) {
 			return []byte{}
 		}
-		return paragraph
+		return chunk
 	})
 }
 
@@ -522,7 +527,8 @@ func replacePlaceholdersRunAware(data []byte, placeholders map[string]string) ([
 	last := 0
 	for i, node := range nodes {
 		out.Write(data[last:node.innerStart])
-		out.WriteString(xmlEscape(result[i].String()))
+		out.WriteString(strings.ReplaceAll(xmlEscape(result[i].String()), LineBreak,
+			`</w:t><w:br/><w:t xml:space="preserve">`))
 		last = node.innerEnd
 	}
 	out.Write(data[last:])
