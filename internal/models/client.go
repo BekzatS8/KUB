@@ -100,6 +100,9 @@ type Client struct {
 
 	IndividualProfile *ClientIndividualProfile `json:"individual_profile,omitempty"`
 	LegalProfile      *ClientLegalProfile      `json:"legal_profile,omitempty"`
+	// ClearLegal — реквизиты, которые правка явно очистила: без пометки пустое
+	// значение при сохранении считается «не менять».
+	ClearLegal []string `json:"-"`
 }
 
 // TypedClientRef — явная типизированная ссылка на клиента.

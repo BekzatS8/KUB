@@ -479,6 +479,22 @@ func normalizeLegalAliases(c *models.Client) {
 	}
 }
 
+// clearLegalFields очищает необязательные реквизиты, которые правка стёрла.
+func clearLegalFields(lp *models.ClientLegalProfile, fields []string) {
+	if lp == nil {
+		return
+	}
+	optional := map[string]*string{
+		"actual_address": &lp.ActualAddress, "bank_name": &lp.BankName, "iban": &lp.IBAN, "bik": &lp.BIK,
+		"kbe": &lp.KBE, "additional_info": &lp.AdditionalInfo, "contact_person_email": &lp.ContactPersonEmail,
+	}
+	for _, f := range fields {
+		if p, ok := optional[f]; ok {
+			*p = ""
+		}
+	}
+}
+
 func mergeLegalProfile(base, patch *models.ClientLegalProfile) *models.ClientLegalProfile {
 	if base == nil && patch == nil {
 		return nil
@@ -728,6 +744,7 @@ func (s *ClientService) Update(c *models.Client, userID, roleID int) error {
 	c.ClientType = stableClientType
 	if c.ClientType == models.ClientTypeLegal {
 		c.LegalProfile = mergeLegalProfile(current.LegalProfile, c.LegalProfile)
+		clearLegalFields(c.LegalProfile, c.ClearLegal)
 	}
 	if err := s.normalizeAndValidate(c); err != nil {
 		return err

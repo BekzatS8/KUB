@@ -44,6 +44,23 @@ func ApplyClientEditPayload(current *models.Client, payload []byte) error {
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return fmt.Errorf("client edit payload: %w", err)
 	}
+	current.ClearLegal = nil
+	if current.ClientType == models.ClientTypeLegal {
+		var sent struct {
+			Email        *string            `json:"email"`
+			LegalProfile map[string]*string `json:"legal_profile"`
+		}
+		// В реквизитах только строки; нестроковое значение отсеял разбор выше.
+		_ = json.Unmarshal(payload, &sent)
+		for k, v := range sent.LegalProfile {
+			if v != nil && *v == "" {
+				current.ClearLegal = append(current.ClearLegal, k)
+			}
+		}
+		if sent.Email != nil && *sent.Email == "" {
+			current.ClearLegal = append(current.ClearLegal, "contact_person_email")
+		}
+	}
 	return applyClientUpdateRequest(current, req)
 }
 
