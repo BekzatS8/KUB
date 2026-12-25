@@ -17,7 +17,29 @@ import (
 var (
 	ErrFeedEventNotFound        = errors.New("feed event not found")
 	ErrFeedEventAlreadyResolved = errors.New("feed event already resolved")
+	// ErrFeedEventStale — автор изменил заявку, пока её рассматривали.
+	ErrFeedEventStale = errors.New("feed event was edited by its author")
+	// ErrFeedResourceRequired — заявка на правку или удаление без номера записи.
+	ErrFeedResourceRequired = errors.New("feed event resource is required")
 )
+
+// FeedConflictError — после отправки заявки те же поля изменил кто-то ещё.
+type FeedConflictError struct{ Fields []FeedChange }
+
+func (e *FeedConflictError) Error() string {
+	parts := make([]string, 0, len(e.Fields))
+	for _, f := range e.Fields {
+		now, next := "пусто", "пусто"
+		if f.NowText != nil && *f.NowText != "" {
+			now = *f.NowText
+		}
+		if f.NewText != "" {
+			next = f.NewText
+		}
+		parts = append(parts, fmt.Sprintf("%s — сейчас «%s», в заявке «%s»", f.Label, now, next))
+	}
+	return "после отправки заявки эти данные уже изменили: " + strings.Join(parts, "; ")
+}
 
 // feedClientPatcher is the minimal interface the service needs to apply
 // an approved client-edit or client-delete request.
@@ -30,16 +52,20 @@ type feedClientPatcher interface {
 // (тем же кодом, что и прямое сохранение), см. handlers.ClientEditApplier.
 type feedClientEditApplier interface {
 	ApplyClientEdit(clientID int, payload []byte, reviewerID int) error
+	// ClientEditForm — текущая карточка в виде формы, с правами вызывающего.
+	ClientEditForm(clientID, userID, roleID int) (map[string]any, error)
 }
 
 // feedLeadUpdater / feedDealUpdater are the minimal interfaces needed to apply
 // an approved lead/deal edit or delete request (executed with admin credentials).
 type feedLeadUpdater interface {
+	GetByID(id int, userID, roleID int) (*models.Leads, error)
 	Update(lead *models.Leads, userID, roleID int) error
 	Delete(id int, userID, roleID int) error
 }
 
 type feedDealUpdater interface {
+	GetByID(id int, userID, roleID int) (*models.Deals, error)
 	Update(deal *models.Deals, userID, roleID int) error
 	Delete(id int, userID, roleID int) error
 }
@@ -213,9 +239,43 @@ func (s *FeedEventService) List(
 	return events, nil
 }
 
-// Approve marks the event as approved and, for client-edit events, applies
-// the payload as a PATCH on the target client using admin credentials.
+// FeedReviewOptions — что видел проверяющий, когда нажал кнопку.
+type FeedReviewOptions struct {
+	// Rev — номер версии заявки на его экране; nil — не проверять.
+	Rev *int
+	// Force — применить, даже если те же поля уже изменил кто-то ещё.
+	Force bool
+}
+
+// Approve применяет заявку и отмечает её одобренной.
 func (s *FeedEventService) Approve(ctx context.Context, eventID, reviewerID int) (*models.FeedEvent, error) {
+	return s.ApproveWith(ctx, eventID, reviewerID, FeedReviewOptions{Force: true})
+}
+
+// ApproveWith — одобрение из Ленты: с проверкой, что заявку не изменили, пока
+// её смотрели, и что её поля с тех пор не изменил кто-то другой.
+func (s *FeedEventService) ApproveWith(ctx context.Context, eventID, reviewerID int, opts FeedReviewOptions) (*models.FeedEvent, error) {
+	e, err := s.repo.GetByID(ctx, eventID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrFeedEventNotFound
+		}
+		return nil, err
+	}
+	key := feedLockKey(e.EventType, e.ResourceID)
+	if key == "" {
+		return s.approveLocked(ctx, eventID, reviewerID, opts)
+	}
+	var out *models.FeedEvent
+	err = s.repo.WithLock(ctx, key, func() error {
+		var aerr error
+		out, aerr = s.approveLocked(ctx, eventID, reviewerID, opts)
+		return aerr
+	})
+	return out, err
+}
+
+func (s *FeedEventService) approveLocked(ctx context.Context, eventID, reviewerID int, opts FeedReviewOptions) (*models.FeedEvent, error) {
 	e, err := s.repo.GetByID(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -225,6 +285,15 @@ func (s *FeedEventService) Approve(ctx context.Context, eventID, reviewerID int)
 	}
 	if e.Status != models.FeedEventStatusPending {
 		return nil, ErrFeedEventAlreadyResolved
+	}
+
+	if err := checkFeedRev(e, opts.Rev); err != nil {
+		return nil, err
+	}
+	if !opts.Force {
+		if err := s.checkConflicts(e, reviewerID); err != nil {
+			return nil, err
+		}
 	}
 
 	// Apply the action before marking approved, so failures roll back the status.
@@ -293,6 +362,11 @@ func (s *FeedEventService) ResolveDocumentRequests(ctx context.Context, docID in
 
 // Reject marks the event as rejected with an optional reason.
 func (s *FeedEventService) Reject(ctx context.Context, eventID, reviewerID int, reason string) (*models.FeedEvent, error) {
+	return s.RejectWith(ctx, eventID, reviewerID, reason, FeedReviewOptions{})
+}
+
+// RejectWith — отклонение из Ленты с проверкой версии заявки.
+func (s *FeedEventService) RejectWith(ctx context.Context, eventID, reviewerID int, reason string, opts FeedReviewOptions) (*models.FeedEvent, error) {
 	e, err := s.repo.GetByID(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -300,8 +374,30 @@ func (s *FeedEventService) Reject(ctx context.Context, eventID, reviewerID int, 
 		}
 		return nil, err
 	}
+	key := feedLockKey(e.EventType, e.ResourceID)
+	if key == "" {
+		return s.rejectLocked(ctx, eventID, reviewerID, reason, opts)
+	}
+	var out *models.FeedEvent
+	err = s.repo.WithLock(ctx, key, func() error {
+		var rerr error
+		out, rerr = s.rejectLocked(ctx, eventID, reviewerID, reason, opts)
+		return rerr
+	})
+	return out, err
+}
+
+func (s *FeedEventService) rejectLocked(ctx context.Context, eventID, reviewerID int, reason string, opts FeedReviewOptions) (*models.FeedEvent, error) {
+	e, err := s.repo.GetByID(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
 	if e.Status != models.FeedEventStatusPending {
 		return nil, ErrFeedEventAlreadyResolved
+	}
+
+	if err := checkFeedRev(e, opts.Rev); err != nil {
+		return nil, err
 	}
 
 	// Отклонить удаление в хранилище — значит вернуть удалённое на место.
@@ -332,6 +428,9 @@ func (s *FeedEventService) Reject(ctx context.Context, eventID, reviewerID int, 
 // applyEvent executes the pending action: for pending_edit_client it patches
 // the client record using the stored JSON payload.
 func (s *FeedEventService) applyEvent(ctx context.Context, e *models.FeedEvent, reviewerID int) error {
+	if handled, err := s.applyChanges(e, reviewerID); handled {
+		return err
+	}
 	switch e.EventType {
 	case models.FeedEventTypePendingEditClient:
 		if e.ResourceID != nil && s.clientEditor != nil {
@@ -351,24 +450,15 @@ func (s *FeedEventService) applyEvent(ctx context.Context, e *models.FeedEvent, 
 		if s.leadUpdater == nil || e.ResourceID == nil {
 			return errors.New("cannot apply lead edit: missing lead updater or resource_id")
 		}
-		var lead models.Leads
-		if err := json.Unmarshal(e.Payload, &lead); err != nil {
-			return err
-		}
-		lead.ID = *e.ResourceID
-		// Applied with admin credentials so scope/ownership checks pass.
-		return s.leadUpdater.Update(&lead, reviewerID, authz.RoleSystemAdmin)
+		// Заявка старого образца (форма целиком): накладываем её на текущий лид —
+		// в форме нет телефона, источника и филиала, и раньше они стирались.
+		return s.applyLeadPatch(*e.ResourceID, e.Payload, reviewerID)
 
 	case models.FeedEventTypePendingEditDeal:
 		if s.dealUpdater == nil || e.ResourceID == nil {
 			return errors.New("cannot apply deal edit: missing deal updater or resource_id")
 		}
-		var deal models.Deals
-		if err := json.Unmarshal(e.Payload, &deal); err != nil {
-			return err
-		}
-		deal.ID = *e.ResourceID
-		return s.dealUpdater.Update(&deal, reviewerID, authz.RoleSystemAdmin)
+		return s.applyDealPatch(*e.ResourceID, e.Payload, reviewerID)
 
 	case models.FeedEventTypePendingDeleteClient:
 		if s.clientPatcher == nil || e.ResourceID == nil {

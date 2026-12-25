@@ -613,6 +613,8 @@ func SetupRoutes(
 			fe := r.Group(prefix, middleware.RequirePermission("feed.view", "feed"))
 			fe.POST("", feedEventHandler.Create)
 			fe.GET("", feedEventHandler.List)
+			fe.GET("/pending", feedEventHandler.OwnPending)
+			fe.GET("/:id/changes", feedEventHandler.Changes)
 			fe.POST("/:id/approve", feedEventHandler.Approve)
 			fe.POST("/:id/reject", feedEventHandler.Reject)
 		}

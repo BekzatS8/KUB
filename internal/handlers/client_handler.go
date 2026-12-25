@@ -684,11 +684,29 @@ func applyClientUpdateRequest(current *models.Client, req updateClientRequest) e
 	if req.AdditionalInfo != nil {
 		current.AdditionalInfo = *req.AdditionalInfo
 	}
-	if req.IndividualProfile != nil {
-		current.IndividualProfile = req.IndividualProfile
-	}
-	if req.LegalProfile != nil {
-		current.LegalProfile = req.LegalProfile
+	// Профиль, загруженный из базы, — это СТАРЫЕ значения. Если оставить его,
+	// normalizeAndValidate перепишет ими только что изменённые поля, и правка
+	// молча потеряется (25.12.2026: так пропадали одобренные заявки).
+	current.IndividualProfile = req.IndividualProfile
+	if current.ClientType == models.ClientTypeLegal {
+		lp := models.ClientLegalProfile{}
+		if req.LegalProfile != nil {
+			lp = *req.LegalProfile
+		}
+		fill := func(dst *string, v string) {
+			if strings.TrimSpace(*dst) == "" {
+				*dst = v
+			}
+		}
+		fill(&lp.CompanyName, req.Name)
+		fill(&lp.BIN, req.BinIin)
+		fill(&lp.ContactPersonPhone, req.Phone)
+		fill(&lp.ContactPersonEmail, req.Email)
+		fill(&lp.LegalAddress, req.Address)
+		// Остальные реквизиты дополнит ClientService.Update (mergeLegalProfile).
+		current.LegalProfile = &lp
+	} else {
+		current.LegalProfile = nil
 	}
 	return nil
 }

@@ -47,6 +47,70 @@ func ApplyClientEditPayload(current *models.Client, payload []byte) error {
 	return applyClientUpdateRequest(current, req)
 }
 
+// ClientEditForm — текущая карточка клиента в том же виде, в каком её присылает
+// форма: с ней сравнивают заявку на правку. Доступ проверяется по роли
+// вызывающего.
+func (a *ClientEditApplier) ClientEditForm(clientID, userID, roleID int) (map[string]any, error) {
+	current, err := a.Service.GetByID(clientID, userID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, services.ErrClientNotFound
+	}
+	b, err := json.Marshal(fullUpdateRequestFromClient(current))
+	if err != nil {
+		return nil, err
+	}
+	form := map[string]any{}
+	if err := json.Unmarshal(b, &form); err != nil {
+		return nil, err
+	}
+	delete(form, "individual_profile")
+	if current.ClientType == models.ClientTypeLegal {
+		lp, _ := form["legal_profile"].(map[string]any)
+		if lp == nil {
+			lp = map[string]any{}
+		}
+		// У пустых реквизитов ключей в JSON нет (omitempty) — добавляем, чтобы
+		// первое заполнение тоже считалось правкой.
+		for _, k := range []string{"company_name", "bin", "contact_person_name", "contact_person_phone",
+			"legal_address", "actual_address", "bank_name", "iban", "bik", "kbe", "additional_info"} {
+			if _, ok := lp[k]; !ok {
+				lp[k] = ""
+			}
+		}
+		form["legal_profile"] = lp
+	} else {
+		delete(form, "legal_profile")
+	}
+	return form, nil
+}
+
+// fullUpdateRequestFromClient — форма со всеми полями, включая необязательные.
+func fullUpdateRequestFromClient(c *models.Client) updateClientRequest {
+	req := updateRequestFromClient(c)
+	raw := func(v json.RawMessage) *json.RawMessage {
+		if len(v) == 0 {
+			v = json.RawMessage("null")
+		}
+		return &v
+	}
+	req.PreviousLastName, req.SpouseName, req.SpouseContacts = &c.PreviousLastName, &c.SpouseName, &c.SpouseContacts
+	req.HasChildren, req.ChildrenList = c.HasChildren, raw(c.ChildrenList)
+	req.Education, req.EducationLevel, req.Job = &c.Education, &c.EducationLevel, &c.Job
+	req.TripsLast5Years, req.RelativesInDestination = &c.TripsLast5Years, &c.RelativesInDestination
+	req.TrustedPerson, req.TrustedPersonPhone, req.Specialty = &c.TrustedPerson, &c.TrustedPersonPhone, &c.Specialty
+	req.DriverLicenseNumber, req.DriverLicenseCategories = &c.DriverLicenseNumber, raw(c.DriverLicenseCategories)
+	req.EducationInstitutionName, req.EducationInstitutionAddress = &c.EducationInstitutionName, &c.EducationInstitutionAddress
+	req.Position, req.VisasReceived, req.VisaRefusals = &c.Position, &c.VisasReceived, &c.VisaRefusals
+	req.Height, req.Weight = c.Height, c.Weight
+	req.TherapistName, req.ClinicName, req.DiseasesLast3Years = &c.TherapistName, &c.ClinicName, &c.DiseasesLast3Years
+	req.AdditionalInfo = &c.AdditionalInfo
+	req.ClientType, req.LegalProfile = &c.ClientType, c.LegalProfile
+	return req
+}
+
 // updateRequestFromClient заполняет обязательные (не-указательные) поля формы
 // текущими значениями клиента. Указательные поля остаются nil — их
 // applyClientUpdateRequest не трогает, пока их нет в заявке.

@@ -79,6 +79,38 @@ func (r *FeedEventRepository) ListPendingByResource(ctx context.Context, resourc
 	return scanFeedEventRows(rows)
 }
 
+// WithLock выполняет fn, пока держит именованную блокировку в базе: отправка,
+// правка и одобрение заявок по одной записи идут строго по очереди, в том числе
+// при двойном нажатии.
+func (r *FeedEventRepository) WithLock(ctx context.Context, key string, fn func() error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UpdatePendingPayload заменяет данные заявки, пока она ждёт решения.
+func (r *FeedEventRepository) UpdatePendingPayload(ctx context.Context, id int, payload []byte) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE feed_events SET payload = $2, updated_at = NOW()
+		WHERE id = $1 AND status = 'pending'`, id, payload)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *FeedEventRepository) UpdateStatus(ctx context.Context, id int, status string, reviewerID int, rejectReason *string) error {
 	now := time.Now().UTC()
 	_, err := r.db.ExecContext(ctx, `

@@ -79,3 +79,24 @@ func TestApplyClientEditPayloadKeepsAbsentAndAppliesAll(t *testing.T) {
 		t.Errorf("рост не применился: %v", c.Height)
 	}
 }
+
+// Профиль из базы хранит старые значения: если он остаётся в карточке, сервис
+// переписывает им новые поля и правка теряется.
+func TestApplyClientUpdateDropsLoadedProfile(t *testing.T) {
+	c := &models.Client{ClientType: models.ClientTypeIndividual, Job: "Старая",
+		IndividualProfile: &models.ClientIndividualProfile{Job: "Старая"}}
+	if err := ApplyClientEditPayload(c, []byte(`{"job":"Новая"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if c.IndividualProfile != nil || c.Job != "Новая" {
+		t.Errorf("job=%q profile=%+v", c.Job, c.IndividualProfile)
+	}
+	l := &models.Client{ClientType: models.ClientTypeLegal, Name: "Старое",
+		LegalProfile: &models.ClientLegalProfile{CompanyName: "Старое", IBAN: "KZ1"}}
+	if err := ApplyClientEditPayload(l, []byte(`{"name":"Новое"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if l.LegalProfile == nil || l.LegalProfile.CompanyName != "Новое" {
+		t.Errorf("legal %+v", l.LegalProfile)
+	}
+}
